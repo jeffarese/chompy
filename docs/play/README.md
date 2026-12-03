@@ -145,7 +145,7 @@ from Google's code scanner, which pairing uses
     package and version, the scan's latency, error codes.
   - *Device or other IDs*: a per-installation identifier.
 
-What a terminal shows, what the user types, the photos and files they attach and their agents' status go only between the phone and the
+What a terminal shows, what the user types, the photos and files they attach, the files they open in the file browser and their agents' status go only between the phone and the
 user's own server, chosen by them, and never to the developer or a third party, so they are not
 declared as collected.
 

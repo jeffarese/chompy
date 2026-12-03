@@ -131,6 +131,7 @@ import com.jeffarese.rexmobile.model.ConnStatus
 import com.jeffarese.rexmobile.model.KeepScreenOn
 import com.jeffarese.rexmobile.rex.FileUpload
 import com.jeffarese.rexmobile.rex.ProgramStatus
+import com.jeffarese.rexmobile.rex.RemoteFiles
 import com.jeffarese.rexmobile.rex.StreamState
 import com.jeffarese.rexmobile.rex.WindowView
 import com.jeffarese.rexmobile.terminal.ClaudeSurvey
@@ -185,6 +186,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var menuLinks by remember { mutableStateOf(emptyList<String>()) }
     var linksDialog by remember { mutableStateOf<List<String>?>(null) }
+    var browsing by remember { mutableStateOf(false) }
     var confirmClosePane by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -219,6 +221,9 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
             Attachments(context, scope, FileUpload.toTerminal(model.http, conn.config.url, sid, bid))
         }
     }
+    // The pane's machine's files, for the file browser; its connection opens on first use.
+    val remoteFiles = remember(blockId) { blockId?.let { bid -> RemoteFiles(model.http, conn.config.url, sid, bid) } }
+    DisposableEffect(remoteFiles) { onDispose { remoteFiles?.close() } }
     DisposableEffect(terminal) {
         if (terminal != null) {
             viewport.attach(terminal.session)
@@ -447,6 +452,10 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
                         // Android 13 and later confirm a copy themselves.
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
                     }
+                    if (remoteFiles != null) DropdownMenuItem(text = { Text("Browse files") }, onClick = {
+                        menu = false
+                        browsing = true
+                    })
                     DropdownMenuItem(text = { Text("Copy screen") }, onClick = {
                         copy(terminal?.let { visibleText(it, viewport.terminalView.topRow) }.orEmpty())
                     })
@@ -571,6 +580,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
     }
 
     linksDialog?.let { links -> LinksDialog(links, context, onDismiss = { linksDialog = null }) }
+    if (browsing && remoteFiles != null) FileBrowserDialog(remoteFiles, onDismiss = { browsing = false })
 
     if (confirmClosePane && blockId != null) {
         AlertDialog(

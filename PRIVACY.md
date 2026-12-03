@@ -1,6 +1,6 @@
 # Chompy's privacy policy
 
-Last updated: 2 December 2026
+Last updated: 3 December 2026
 
 Chompy is an Android client for Rex servers you run yourself. It has no servers, accounts, analytics,
 ads or crash reporting of its own. Its developer receives nothing from the app.
@@ -8,8 +8,9 @@ ads or crash reporting of its own. Its developer receives nothing from the app.
 ## What Chompy talks to
 
 - **The Rex servers you add.** Chompy connects only to the addresses you type in or scan from a
-  pairing code. What you see and type in a terminal, the photos and files you attach to one, and
-  your agents' status, go between your phone and your server, and nowhere else.
+  pairing code. What you see and type in a terminal, the photos and files you attach to one, the
+  files you open from its machine in the file browser, and your agents' status, go between your
+  phone and your server, and nowhere else. Files you open are only shown, never saved on the phone.
 - **Google's code scanner, if you scan a pairing code.** The scanner is part of Google Play services.
   It reads the code on the phone, and Google keeps neither the image nor what it read. Like every ML
   Kit feature, it sends Google diagnostics: the phone's model and Android version, the app's name and

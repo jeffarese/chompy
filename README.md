@@ -236,6 +236,10 @@ app uses it:
   the image. An image the keyboard offers from its clipboard goes the same way. It uses Android's
   photo and file pickers, so it needs no permission, and a large photo or a HEIC goes as a JPEG of at
   most 2048 px.
+- **Browse files**, in a pane's ⋮ menu, lists the folders and files of the pane's machine, starting
+  where its program is. It opens code and text with line numbers and colours, and pictures to pinch
+  and zoom, and copies a file's code or path. It only reads, with Rex's `list_dir` and
+  `download_begin` over a connection of its own at API revision 13, and keeps nothing on the phone.
 - Shell panes get a keyboard without autocapitalisation or autocorrect. A key bar with sticky Shift
   and arrows can be rearranged in Settings, as can Claude's strip.
 - The system's own copy confirmation on Android 13 and later, and landscape layouts that keep clear
@@ -264,7 +268,7 @@ The claims above come from tests that run against a real Rex server, not a mock:
 - **Live tests.** Each one opens throwaway sessions on a real server and destroys them after:
   slow links, compressed streams, early screens, pausing on return, prompts, scrolling under Claude
   and the full UI. They are skipped unless `REX_LIVE_HOST` is set.
-- **Unit tests.** About 520 tests in all, live ones included. Among them: the board's grouping and
+- **Unit tests.** About 540 tests in all, live ones included. Among them: the board's grouping and
   order, agents that finished while the app was away, and subtasks that must not alert. They run the
   terminal on the Mac's build of libghostty-vt (`terminal/native/host/librexterm.dylib`), so they need
   an Apple silicon Mac.
