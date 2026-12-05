@@ -58,11 +58,12 @@ sealed interface AddressCheck {
  */
 fun checkAddress(input: String): AddressCheck {
     if (input.isBlank()) return AddressCheck.Invalid("Enter your Mac's Rex address")
-    val url = runCatching { ControlConnection.normalizeHostUrl(input) }.getOrNull()
-        ?: return AddressCheck.Invalid("That isn't an address. It looks like mac-rex.tail1234.ts.net")
-    if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
+    val scheme = Regex("^\\s*([a-z][a-z0-9+.-]*)://", RegexOption.IGNORE_CASE).find(input)?.groupValues?.get(1)?.lowercase()
+    if (scheme != null && scheme !in setOf("https", "http", "wss", "ws")) {
         return AddressCheck.Invalid("Use an https:// address, such as https://mac-rex.tail1234.ts.net")
     }
+    val url = runCatching { ControlConnection.normalizeHostUrl(input) }.getOrNull()
+        ?: return AddressCheck.Invalid("That isn't an address. It looks like mac-rex.tail1234.ts.net")
     if (url.startsWith("http://", ignoreCase = true) && !isPrivateHost(hostOf(url))) {
         return AddressCheck.Invalid("Plain http:// works only for a Tailscale or local address. Use https:// for this one.")
     }

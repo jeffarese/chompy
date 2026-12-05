@@ -101,6 +101,10 @@ class OnboardingTest {
         assertTrue(checkAddress("my mac") is AddressCheck.Invalid)
         // java.net.URI drops such a host instead of failing: it used to become https://null.
         assertTrue(checkAddress("my_mac.ts.net") is AddressCheck.Invalid)
+        assertEquals(
+            AddressCheck.Invalid("Use an https:// address, such as https://mac-rex.tail1234.ts.net"),
+            checkAddress("ssh://hank@box.tail1234.ts.net"),
+        )
     }
 
     @Test

@@ -105,5 +105,14 @@ class TerminalStreamParserTest {
         assertEquals("https://studio-rex.tail1.ts.net", ControlConnection.normalizeHostUrl("studio-rex.tail1.ts.net"))
         assertEquals("https://studio-rex.tail1.ts.net", ControlConnection.normalizeHostUrl(" https://studio-rex.tail1.ts.net/ "))
         assertEquals("http://box:7297", ControlConnection.normalizeHostUrl("ws://box:7297"))
+        assertEquals("https://box", ControlConnection.normalizeHostUrl("HTTPS://box"))
+    }
+
+    @Test
+    fun anSshAddressIsNotAHostUrl() {
+        // OkHttp threw on one off the main thread, and the app crashed (#6).
+        listOf("ssh://hank@box", "ssh://box:22", "SSH://box", "sftp://box").forEach {
+            assertTrue(it, runCatching { ControlConnection.normalizeHostUrl(it) }.isFailure)
+        }
     }
 }

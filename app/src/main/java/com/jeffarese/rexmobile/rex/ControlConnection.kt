@@ -194,17 +194,23 @@ class ControlConnection(
             baseUrl.replaceFirst(Regex("^https:", RegexOption.IGNORE_CASE), "wss:")
                 .replaceFirst(Regex("^http:", RegexOption.IGNORE_CASE), "ws:")
 
-        /** Turn a host address into an https:// base URL. Accepts bare names, host:port and URLs. */
+        /**
+         * Turn a host address into an https:// base URL. Accepts bare names, host:port and URLs. Any
+         * scheme but http(s) and ws(s), such as the ssh:// of a host desktop Rex reaches over SSH, is
+         * refused: the app only speaks Rex's HTTP API, and OkHttp throws on anything else.
+         */
         fun normalizeHostUrl(input: String): String {
             var s = input.trim().trimEnd('/')
-            if (!Regex("^[a-z]+://", RegexOption.IGNORE_CASE).containsMatchIn(s)) s = "https://$s"
+            if (!Regex("^[a-z][a-z0-9+.-]*://", RegexOption.IGNORE_CASE).containsMatchIn(s)) s = "https://$s"
             s = s.replaceFirst(Regex("^wss:", RegexOption.IGNORE_CASE), "https:")
                 .replaceFirst(Regex("^ws:", RegexOption.IGNORE_CASE), "http:")
             val uri = java.net.URI(s)
+            val scheme = uri.scheme.lowercase()
+            if (scheme != "https" && scheme != "http") throw IllegalArgumentException("not an http(s) address: $input")
             // URI leaves the host out, rather than failing, for names such as my_mac.ts.net.
             val host = uri.host ?: throw IllegalArgumentException("not a host name: $input")
             val port = if (uri.port > 0) ":${uri.port}" else ""
-            return "${uri.scheme}://$host$port"
+            return "$scheme://$host$port"
         }
 
         /**

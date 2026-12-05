@@ -282,6 +282,9 @@ scripts/bench-engine.sh                                                       # 
 ## What it doesn't do yet
 
 - **arm64 only.** libghostty-vt is built for `arm64-v8a`, which nearly every current phone is.
+- **No SSH hosts.** The app talks to a Rex server's own address, over https. Import hosts skips a
+  host that desktop Rex reaches over SSH, and says so; to see it on the phone, run Rex's server on
+  that machine and add it by its address.
 - **Two style details differ from the server.** An underline's own colour and OSC 8 hyperlinks
   aren't drawn yet ([fidelity results](docs/perf/results.md#2-fidelity)).
 - **Kitty images aren't drawn.** The engine keeps Kitty graphics images, but the view doesn't draw

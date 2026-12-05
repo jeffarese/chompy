@@ -5,6 +5,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
 import com.jeffarese.rexmobile.RexMobileApp
 import com.jeffarese.rexmobile.model.HostConfig
+import com.jeffarese.rexmobile.model.HostStore
+import com.jeffarese.rexmobile.rex.RemoteHost
 import com.jeffarese.rexmobile.ui.onboarding.AddressCheck
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -57,6 +59,26 @@ class HostsScreenTest {
             AddressCheck.Ok("https://laptop-rex.tail1234.ts.net"),
             checkHostAddress("laptop-rex.tail1234.ts.net", listOf(studio, laptop), editing = laptop),
         )
+    }
+
+    @Test
+    fun importTakesAHostsHttpsAddressAndSkipsOneReachedOverSsh() {
+        assertEquals(
+            "https://box-rex.tail1234.ts.net",
+            importableUrl(RemoteHost(label = "Box", endpoints = listOf("ssh://hank@box", "box-rex.tail1234.ts.net"))),
+        )
+        assertEquals(null, importableUrl(RemoteHost(label = "Box", endpoints = listOf("ssh://hank@box"))))
+        assertEquals(
+            "Added Mini. Skipped Box: Chompy can't connect over SSH, only to a Rex server's own address.",
+            importMessage(reached = 1, unreachable = 0, added = listOf("Mini"), overSsh = listOf("Box")),
+        )
+        assertEquals("No new hosts found. One host couldn't be reached.", importMessage(1, 1, emptyList(), emptyList()))
+    }
+
+    @Test
+    fun aHostKeptAtAnSshAddressIsDropped() {
+        val ssh = HostConfig(label = "Box", url = "ssh://box")
+        assertEquals(listOf(studio, laptop), HostStore.connectable(listOf(studio, ssh, laptop)))
     }
 
     @Test

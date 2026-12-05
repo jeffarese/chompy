@@ -60,6 +60,7 @@ import com.jeffarese.rexmobile.model.ConnStatus
 import com.jeffarese.rexmobile.model.HostConfig
 import com.jeffarese.rexmobile.model.HostStore
 import com.jeffarese.rexmobile.rex.ControlConnection
+import com.jeffarese.rexmobile.rex.RemoteHost
 import com.jeffarese.rexmobile.ui.onboarding.AddressCheck
 import com.jeffarese.rexmobile.ui.onboarding.AddressKeyboard
 import com.jeffarese.rexmobile.ui.onboarding.checkAddress
@@ -259,23 +260,41 @@ internal suspend fun importHosts(model: AppModel): String = coroutineScope {
         .map { conn -> async { runCatching { conn.remoteHosts() }.getOrNull() } }
         .awaitAll().filterNotNull()
     val added = mutableListOf<String>()
+    val overSsh = mutableListOf<String>()
     for (list in lists) {
         for (h in list.hosts) {
-            val endpoint = h.endpoints.firstOrNull() ?: continue
-            val url = runCatching { ControlConnection.normalizeHostUrl(endpoint) }.getOrNull() ?: continue
+            if (h.endpoints.isEmpty()) continue
+            val url = importableUrl(h)
+            if (url == null) {
+                if (h.label !in overSsh) overSsh += h.label
+                continue
+            }
             if (model.hostStore.hosts.value.any { it.url.equals(url, ignoreCase = true) }) continue
-            model.hostStore.add(h.label, endpoint, h.icon)
+            model.hostStore.add(h.label, url, h.icon)
             added += h.label
         }
     }
-    val unreachable = when (val n = conns.size - lists.size) {
+    importMessage(reached = lists.size, unreachable = conns.size - lists.size, added = added, overSsh = overSsh)
+}
+
+/**
+ * The address to add for a host another server knows: its first http(s) one. A host desktop Rex reaches
+ * over SSH has only an ssh:// endpoint, which the app can't connect to, so it has none.
+ */
+internal fun importableUrl(host: RemoteHost): String? =
+    host.endpoints.firstNotNullOfOrNull { runCatching { ControlConnection.normalizeHostUrl(it) }.getOrNull() }
+
+internal fun importMessage(reached: Int, unreachable: Int, added: List<String>, overSsh: List<String>): String {
+    if (reached == 0) return "None of your hosts could be reached."
+    val skipped = when {
+        overSsh.isEmpty() -> ""
+        else -> " Skipped ${overSsh.joinToString(", ")}: Chompy can't connect over SSH, only to a Rex server's own address."
+    }
+    val notReached = when (unreachable) {
         0 -> ""
         1 -> " One host couldn't be reached."
-        else -> " $n hosts couldn't be reached."
+        else -> " $unreachable hosts couldn't be reached."
     }
-    when {
-        lists.isEmpty() -> "None of your hosts could be reached."
-        added.isEmpty() -> "No new hosts found.$unreachable"
-        else -> "Added ${added.joinToString(", ")}.$unreachable"
-    }
+    return if (added.isEmpty()) "No new hosts found.$skipped$notReached"
+    else "Added ${added.joinToString(", ")}.$skipped$notReached"
 }

@@ -28,7 +28,10 @@ class HostStore(context: Context) {
 
     private fun load(): List<HostConfig> {
         val raw = prefs.getString("list", null)
-        if (raw != null) return runCatching { RexJson.decodeFromString(serializer, raw) }.getOrDefault(emptyList())
+        if (raw != null) {
+            val saved = runCatching { RexJson.decodeFromString(serializer, raw) }.getOrDefault(emptyList())
+            return connectable(saved).also { if (it.size != saved.size) persist(it) }
+        }
         // Runs while _hosts is being created, so it writes the preference only.
         return defaults().also { persist(it) }
     }
@@ -72,6 +75,13 @@ class HostStore(context: Context) {
         }
 
     companion object {
+        /**
+         * The hosts the app can connect to. Importing used to keep a host desktop Rex reaches over
+         * SSH at its ssh:// address, and OkHttp threw on it, off the main thread, on every start.
+         */
+        internal fun connectable(hosts: List<HostConfig>): List<HostConfig> =
+            hosts.filter { it.url.startsWith("https://", ignoreCase = true) || it.url.startsWith("http://", ignoreCase = true) }
+
         /** "studio-rex.tail1234.ts.net" → "studio-rex". */
         fun hostLabelFrom(url: String): String =
             url.substringAfter("://").substringBefore('.').substringBefore(':')
