@@ -1,0 +1,1 @@
+The key bar's four arrow keys are now one Arrows button: tap it and ← ↑ ↓ → open above the bar, so the bar has room for more. The single arrows are still in Settings › Keys, and a bar you arranged yourself stays as it was. And a host that desktop Rex reaches over SSH no longer crashes the app when imported: import skips it and says so, as SSH hosts aren't supported.
