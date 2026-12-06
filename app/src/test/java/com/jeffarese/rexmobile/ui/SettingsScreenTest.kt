@@ -57,19 +57,19 @@ class SettingsScreenTest {
         scrollTo("Keys").performClick()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Hide pgup"))
         rule.onNodeWithContentDescription("Hide pgup").performClick()
-        assertEquals(setOf("pgup"), settings.hiddenKeys.value)
-        assertFalse("pgup" in settings.shownKeys(KEY_BAR_IDS))
+        assertEquals(DEFAULT_HIDDEN_KEYS + "pgup", settings.hiddenKeys.value)
+        assertFalse("pgup" in settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS))
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Show pgup"))
         rule.onNodeWithContentDescription("Show pgup").performClick()
-        assertEquals(emptySet<String>(), settings.hiddenKeys.value)
+        assertEquals(DEFAULT_HIDDEN_KEYS, settings.hiddenKeys.value)
         // Put back at the end.
-        assertEquals("pgup", settings.shownKeys(KEY_BAR_IDS).last())
+        assertEquals("pgup", settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS).last())
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasContentDescription("Move ^C  ·  Control C up"))
         rule.onNodeWithContentDescription("Move ^C  ·  Control C up").performClick()
-        assertEquals(listOf("^C", "esc"), settings.shownKeys(KEY_BAR_IDS).take(2))
+        assertEquals(listOf("^C", "esc"), settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS).take(2))
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Reset to the defaults"))
         rule.onNodeWithText("Reset to the defaults").performClick()
-        assertEquals(KEY_BAR_IDS, settings.shownKeys(KEY_BAR_IDS))
+        assertEquals(DEFAULT_KEY_BAR_IDS, settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS))
     }
 
     @Test

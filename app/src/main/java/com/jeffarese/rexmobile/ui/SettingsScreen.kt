@@ -163,10 +163,10 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onHosts: () -> Unit, onS
             ArrangePage(
                 "Key bar keys",
                 "The first $PINNED_KEYS stay put at the start of the bar; the rest scroll.",
-                shown = remember(hidden, order) { settings.shownKeys(KEY_BAR_IDS) },
+                shown = remember(hidden, order) { settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS) },
                 all = KEY_BAR_IDS, label = ::keyBarLabel, mono = true,
                 onChange = { settings.showKeys(it, KEY_BAR_IDS) },
-                onReset = { settings.showKeys(KEY_BAR_IDS, KEY_BAR_IDS) },
+                onReset = { settings.showKeys(DEFAULT_KEY_BAR_IDS, KEY_BAR_IDS) },
                 onBack = { page = null },
             )
             return
@@ -306,7 +306,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onHosts: () -> Unit, onS
             item { SectionTitle("Key bar") }
             item {
                 Card {
-                    val keys = remember(hiddenKeys, keyOrder) { settings.shownKeys(KEY_BAR_IDS) }
+                    val keys = remember(hiddenKeys, keyOrder) { settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS) }
                     SettingRow("Keys", "${keys.size} of ${KEY_BAR_IDS.size}, in your order: ${keys.take(8).joinToString(" ")}…", onClick = { page = Page.KEYS }) {
                         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = Rex.textDim)
                     }

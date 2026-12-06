@@ -152,14 +152,59 @@ class TerminalControlsUiTest {
     @Test
     fun stickyShiftShiftsTheNextKeyOnly() {
         rule.setContent { RexTheme { KeyBar(controls, directTyping = false, onPaste = {}, onToggleTyping = {}) } }
+        rule.onNodeWithContentDescription("Arrows").performClick()
         rule.onNodeWithContentDescription("Shift").performScrollTo().performClick()
-        rule.onNodeWithContentDescription("Left").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Left").performClick()
         rule.onNodeWithContentDescription("Left").performClick()
         rule.onNodeWithContentDescription("Shift").performScrollTo().performClick()
         rule.onNodeWithText("tab").performScrollTo().performClick()
         val left = KeyEvent.KEYCODE_DPAD_LEFT
         assertEquals(listOf("key $left shift", "key $left", "key ${KeyEvent.KEYCODE_TAB} shift"), sink.sent)
         assertFalse(controls.modifiers.shift)
+    }
+
+    @Test
+    fun arrowsButtonExpandsFourArrowsOnTopAndDismissesOnToggleOrEsc() {
+        rule.setContent { RexTheme { KeyBar(controls, directTyping = false, onPaste = {}, onToggleTyping = {}) } }
+        val arrowsToggle = rule.onNodeWithContentDescription("Arrows")
+        arrowsToggle.assertIsOff()
+        rule.onNodeWithContentDescription("Left").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Up").assertDoesNotExist()
+
+        // Tap opens the single row of 4 arrows (← ↑ ↓ →) above the bar.
+        arrowsToggle.performClick()
+        arrowsToggle.assertIsOn()
+        val barTop = arrowsToggle.getUnclippedBoundsInRoot().top
+        val order = listOf("Left", "Up", "Down", "Right")
+        val bounds = order.map { rule.onNodeWithContentDescription(it).assertIsDisplayed().getUnclippedBoundsInRoot() }
+        assertTrue("arrows bar should sit above key bar", bounds.all { it.bottom <= barTop + 8.dp })
+        assertEquals(order, order.zip(bounds).sortedBy { it.second.left.value }.map { it.first })
+
+        // Repeated taps send arrows and keep the bar open.
+        order.forEach { rule.onNodeWithContentDescription(it).performClick() }
+        assertEquals(
+            listOf(
+                "key ${KeyEvent.KEYCODE_DPAD_LEFT}",
+                "key ${KeyEvent.KEYCODE_DPAD_UP}",
+                "key ${KeyEvent.KEYCODE_DPAD_DOWN}",
+                "key ${KeyEvent.KEYCODE_DPAD_RIGHT}",
+            ),
+            sink.sent,
+        )
+        arrowsToggle.assertIsOn()
+
+        // Pressing Esc sends Esc and closes the arrows bar.
+        rule.onNodeWithText("esc").performClick()
+        arrowsToggle.assertIsOff()
+        rule.onNodeWithContentDescription("Left").assertDoesNotExist()
+        assertEquals("key ${KeyEvent.KEYCODE_ESCAPE}", sink.sent.last())
+
+        // Re-open and close by tapping the Arrows toggle again.
+        arrowsToggle.performClick()
+        arrowsToggle.assertIsOn()
+        arrowsToggle.performClick()
+        arrowsToggle.assertIsOff()
+        rule.onNodeWithContentDescription("Right").assertDoesNotExist()
     }
 
     @Test
@@ -384,11 +429,15 @@ class TerminalControlsUiTest {
         var shiftTab by mutableStateOf(true)
         rule.setContent { RexTheme { KeyBar(controls, directTyping = false, onPaste = {}, onToggleTyping = {}, shiftTab = shiftTab) } }
         fun left(label: String) = rule.onNodeWithText(label).getUnclippedBoundsInRoot().left
-        val order = listOf("esc", "^C", "↑", "↓", "←", "→", "⏎", "tab", "⇧⇥", "⌫", "⇧", "ctrl", "alt", "/")
+        val arrowsLeft = rule.onNodeWithContentDescription("Arrows").getUnclippedBoundsInRoot().left
+        assertTrue(left("esc") < left("^C"))
+        assertTrue(left("^C") < arrowsLeft)
+        assertTrue(arrowsLeft < left("⏎"))
+        val order = listOf("⏎", "tab", "⇧⇥", "⌫", "⇧", "ctrl", "alt", "/")
         assertEquals(order, order.sortedBy { left(it).value })
-        // At phone width the arrows and Enter show without scrolling the bar.
+        // At phone width the Arrows toggle, Enter, Tab and Shift+Tab show without scrolling the bar.
         val toggle = rule.onNodeWithContentDescription("Type straight into the terminal").getUnclippedBoundsInRoot().left
-        assertTrue(rule.onNodeWithText("⏎").getUnclippedBoundsInRoot().right <= toggle)
+        assertTrue(rule.onNodeWithText("tab").getUnclippedBoundsInRoot().right <= toggle)
         // With Claude's strip there, its mode chip is the Shift+Tab.
         shiftTab = false
         rule.onNodeWithContentDescription("Shift Tab").assertDoesNotExist()

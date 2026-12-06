@@ -72,8 +72,11 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
     /** A tick when keys and buttons are pressed. */
     val haptics = bool(HAPTICS, true)
 
+    private var hiddenKeysSaved = prefs.contains(HIDDEN_KEYS)
+
     /** Labels of the key bar's extra keys the user took off it. Hidden rather than shown, so keys added later show. */
     val hiddenKeys = Setting(prefs.getStringSet(HIDDEN_KEYS, null)?.toSet() ?: emptySet()) {
+        hiddenKeysSaved = true
         prefs.edit().putStringSet(HIDDEN_KEYS, it).apply()
     }
 
@@ -85,13 +88,19 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
         if (it == null) prefs.edit().remove(STRIP_ITEMS).apply() else prefs.edit().putString(STRIP_ITEMS, it.joinToString("\n")).apply()
     }
 
-    /** The keys of [all] on the bar, in the user's order. */
-    fun shownKeys(all: List<String>): List<String> = arrange(keyOrder.value, all).filterNot { it in hiddenKeys.value }
+    /** The keys of [all] on the bar, in the user's order. Uses [defaultHidden] until the user customizes their keys. */
+    fun shownKeys(all: List<String>, defaultHidden: Set<String> = emptySet()): List<String> {
+        val hidden = if (hiddenKeysSaved) hiddenKeys.value else defaultHidden
+        return arrange(keyOrder.value, all).filterNot { it in hidden }
+    }
 
     /** Put exactly [shown] on the bar, in that order, out of [all]; the rest keep their place behind them for when they come back. */
     fun showKeys(shown: List<String>, all: List<String>) {
+        val nextHidden = all.filterNot { it in shown }.toSet()
+        hiddenKeysSaved = true
+        if (nextHidden == hiddenKeys.value) prefs.edit().putStringSet(HIDDEN_KEYS, nextHidden).apply()
         keyOrder.value = shown + arrange(keyOrder.value, all).filterNot { it in shown }
-        hiddenKeys.value = all.filterNot { it in shown }.toSet()
+        hiddenKeys.value = nextHidden
     }
 
     /** Alert kinds that show no banner and don't vibrate. */

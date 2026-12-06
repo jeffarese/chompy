@@ -149,7 +149,9 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -329,7 +331,8 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
     // so a touch doesn't redraw the screen.
     val lastTouch = remember { MutableStateFlow(SystemClock.uptimeMillis()) }
     val touched = { lastTouch.value = SystemClock.uptimeMillis() }
-    viewport.onTyped = touched
+    val directTyped = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
+    viewport.onTyped = { touched(); directTyped.tryEmit(Unit) }
     LaunchedEffect(working, keepScreenOn) {
         lastTouch.collectLatest { t ->
             val left = keepScreenOnFor(keepScreenOn, working, SystemClock.uptimeMillis() - t)
@@ -575,6 +578,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
             shell = !agentPane && !isClaude,
             composerFocus = composerFocus,
             onTyped = touched,
+            directTyped = directTyped,
             attachments = attachments,
         )
     }
@@ -749,14 +753,20 @@ internal fun InputPanel(
     shell: Boolean = false,
     composerFocus: FocusRequester? = null,
     onTyped: () -> Unit = {},
+    directTyped: SharedFlow<Unit>? = null,
     attachments: Attachments? = null,
 ) {
     var draft by remember(blockId) {
         val saved = blockId?.let { model.drafts[it] }.orEmpty()
         mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
     }
+    var arrowsOpen by remember(blockId) { mutableStateOf(false) }
+    LaunchedEffect(directTyped) { directTyped?.collect { arrowsOpen = false } }
     fun updateDraft(v: TextFieldValue) {
-        if (v.text != draft.text) onTyped()
+        if (v.text != draft.text) {
+            arrowsOpen = false
+            onTyped()
+        }
         draft = v
         if (blockId != null) {
             if (v.text.isEmpty()) model.drafts.remove(blockId) else model.drafts[blockId] = v.text
@@ -806,6 +816,7 @@ internal fun InputPanel(
     // A command being typed brings its suggestions up even while the strip is hidden.
     val commandsShown = allCommands && isClaude && !directTyping && (stripShown || suggestions != null)
     BackHandler(commandsShown) { allCommands = false }
+    BackHandler(arrowsOpen) { arrowsOpen = false }
     val sendEnabled = !menuOpen && ready
     fun command(text: String) {
         if (text in CONFIRMED_COMMANDS) confirming = text to false else send(text)
@@ -816,19 +827,29 @@ internal fun InputPanel(
         else if (s.text in CONFIRMED_COMMANDS) confirming = s.text to typed
         else if (send(s.text) && typed) updateDraft(TextFieldValue())
     }
-    val toggleCommands = if (overlay == null) null else ({ allCommands = !allCommands })
+    val toggleCommands: (() -> Unit)? = if (overlay == null) null else {
+        {
+            val next = !allCommands
+            allCommands = next
+            if (next) arrowsOpen = false
+        }
+    }
     // With the strip hidden, suggestions show over the terminal: a row turning up in this panel would
     // shrink a terminal sized to the phone, and make the program redraw for every "/" typed.
     val suggestionsOver = suggestions != null && !stripShown && overlay != null
+    val arrowsOver = arrowsOpen && overlay != null
 
     if (overlay != null) {
-        val panel: (@Composable () -> Unit)? = if (!commandsShown && !suggestionsOver) null else {
+        val panel: (@Composable () -> Unit)? = if (!commandsShown && !suggestionsOver && !arrowsOver) null else {
             {
-                Column {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     if (commandsShown) CommandPanel(suggestions ?: ALL_COMMANDS, sendEnabled = sendEnabled, onPick = { s ->
                         allCommands = false
                         pick(s)
                     })
+                    if (arrowsOver) {
+                        ArrowsBar(controls, enabled = ready)
+                    }
                     if (suggestionsOver && suggestions != null) {
                         Column(Modifier.fillMaxWidth().background(Rex.surface)) {
                             HorizontalDivider(thickness = 0.5.dp, color = Rex.divider)
@@ -865,12 +886,25 @@ internal fun InputPanel(
         // Taken off the strip, the mode is back to the bar's Shift+Tab.
         val hiddenKeys by model.settings.hiddenKeys.flow.collectAsState()
         val keyOrder by model.settings.keyOrder.flow.collectAsState()
-        val keys = remember(hiddenKeys, keyOrder) { model.settings.shownKeys(KEY_BAR_IDS) }
+        val keys = remember(hiddenKeys, keyOrder) { model.settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS) }
+        LaunchedEffect(keys) { if (KEY_ARROWS !in keys) arrowsOpen = false }
+        if (arrowsOpen && overlay == null) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                ArrowsBar(controls, enabled = ready)
+            }
+        }
         KeyBar(
             controls, directTyping, onPaste, onToggleTyping, shiftTab = !(isClaude && stripShown && STRIP_MODE in strip), keys = keys,
             stripShown = stripShown,
             onToggleStrip = if (isClaude) ({ model.settings.claudeStripShown.value = !stripShown }) else null,
             enabled = ready,
+            arrowsOpen = arrowsOpen,
+            onToggleArrows = {
+                val next = !arrowsOpen
+                arrowsOpen = next
+                if (next) allCommands = false
+            },
+            onDismissArrows = { arrowsOpen = false },
         )
         if (attachments != null) UploadStatusRow(attachments)
         if (!directTyping) {
