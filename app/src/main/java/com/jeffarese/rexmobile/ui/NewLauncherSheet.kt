@@ -146,12 +146,20 @@ fun NewLauncherSheet(
     var launching by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    val quickFolders = remember(selectedMachine, recentFolders) {
-        buildList {
-            selectedMachine?.knownFolders.orEmpty().forEach { add(it) }
-            recentFolders.forEach { add(it) }
-        }.map { prettyPath(it) ?: it }.distinct().take(8)
+    // Map display path (~/...) back to full path when known so backends without ~ expansion get the exact directory.
+    val rawFolderByDisplay = remember(selectedMachine, recentFolders) {
+        val m = LinkedHashMap<String, String>()
+        selectedMachine?.knownFolders.orEmpty().forEach { raw ->
+            val disp = prettyPath(raw) ?: raw
+            m.putIfAbsent(disp, raw)
+        }
+        recentFolders.forEach { raw ->
+            val disp = prettyPath(raw) ?: raw
+            m.putIfAbsent(disp, raw)
+        }
+        m
     }
+    val quickFolders = remember(rawFolderByDisplay) { rawFolderByDisplay.keys.toList().take(8) }
 
     fun loadFolders(path: String?) {
         val conn = selectedConn ?: return
@@ -189,7 +197,8 @@ fun NewLauncherSheet(
         launching = true
         error = null
         haptics.confirm()
-        val chosenFolder = folder.trim().takeIf { it.isNotEmpty() }
+        val rawTyped = folder.trim().takeIf { it.isNotEmpty() }
+        val chosenFolder = rawTyped?.let { rawFolderByDisplay[it] ?: it }
         // Match an existing space if the chosen folder matches its folder (nice grouping in Herdr).
         val matchingSpace: String? = null
 

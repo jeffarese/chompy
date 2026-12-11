@@ -1,0 +1,4 @@
+• Smoother connections with far fewer reconnects and a steady Home layout that no longer jumps.
+• New + launcher for Shell, Bash, or agents (Claude, Codex, OpenCode, Gemini) on any machine & folder with live browsing and full directory path support.
+• Configurable Home view (group by space, agent status only, machine, or flat; hide space indicators).
+• One-tap Copy button when a terminal command is detected on screen or in a prompt.
