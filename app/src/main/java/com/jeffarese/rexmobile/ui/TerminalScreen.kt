@@ -333,6 +333,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
     val lagNoteDismissed = blockId in dismissedBlocks
     val scrollLagged by (terminal?.scrollLagged ?: NOT_LAGGED).collectAsState()
     val lagNoteOn by settings.scrollLagNote.flow.collectAsState()
+    val commandPillOn by settings.commandCopyPill.flow.collectAsState()
 
     // Once Claude's footer has shown, keep its strip: hiding it whenever the footer scrolls away
     // would resize a phone-sized terminal, and the redraw could bring the footer straight back.
@@ -560,12 +561,14 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
-            val detectedCommands by remember(info) { derivedStateOf { info.value.detectedCommands } }
-            val topCommand = detectedCommands.firstOrNull()?.command
+            // Only a command still to run gets the pill: one already run (after a prompt, or an agent's
+            // tool call) stays in Copy command… without popping up over its own output.
+            val suggestedCommands by remember(info) { derivedStateOf { info.value.detectedCommands.filterNot { it.ran } } }
+            val topCommand = suggestedCommands.firstOrNull()?.command
             LaunchedEffect(topCommand) {
                 if (topCommand != null && topCommand != dismissedCommand) dismissedCommand = null
             }
-            val showCommandPill = live && !syncing && detectedCommands.isNotEmpty() &&
+            val showCommandPill = commandPillOn && live && !syncing && suggestedCommands.isNotEmpty() &&
                 topCommand != dismissedCommand &&
                 info.value.prompt == null && info.value.survey == null && info.value.fyi == null &&
                 commandsOverlay.content == null
@@ -574,7 +577,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 CommandCopyPill(
-                    commands = if (showCommandPill) detectedCommands else emptyList(),
+                    commands = if (showCommandPill) suggestedCommands else emptyList(),
                     recentlyCopied = recentlyCopiedCommand,
                     onCopy = ::copyCommand,
                     onShowAll = { commandsSheet = true },

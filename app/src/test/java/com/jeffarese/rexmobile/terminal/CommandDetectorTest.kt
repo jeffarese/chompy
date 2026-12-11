@@ -81,6 +81,68 @@ class CommandDetectorTest {
     }
 
     @Test
+    fun rejectsPathsToFilesAndFolders() {
+        val lines = listOf(
+            "/home/manu/.local/state/rex/uploads/3057237/b6e2ee4a/3861.png min order should be set - but don't see ui, can you fix? 400",
+            "  ~/Downloads/IMG_20261211_125950.jpg",
+            "  /Users/jeff/code/app/",
+            "  /etc/hosts",
+            "  ~/.zshrc",
+            "Saved the report to `~/reports/weekly-summary.md` for you.",
+            "$ ~/Pictures/screenshot.png",
+        )
+        val cmds = CommandDetector.findCommands(lines, columns = 200)
+        assertTrue("expected no commands, got $cmds", cmds.isEmpty())
+    }
+
+    @Test
+    fun keepsPathsThatRun() {
+        val lines = listOf(
+            "  ~/bin/deploy",
+            "  /usr/local/bin/rex-sync",
+            "  ./configure",
+            "  ~/scripts/setup.sh",
+            "  /usr/bin/python3.12 -m venv .venv",
+            "  ~/code/app/tools/release --dry-run",
+        )
+        val cmds = CommandDetector.findCommands(lines, columns = 80).map { it.command }
+        assertEquals(
+            listOf(
+                "~/code/app/tools/release --dry-run",
+                "/usr/bin/python3.12 -m venv .venv",
+                "~/scripts/setup.sh",
+                "./configure",
+                "/usr/local/bin/rex-sync",
+                "~/bin/deploy",
+            ),
+            cmds,
+        )
+    }
+
+    @Test
+    fun marksCommandsThatAlreadyRan() {
+        val lines = listOf(
+            "$ curl -sS https://example.com/api/health | jq .",
+            "{ \"ok\": true }",
+            "● Bash(docker compose up -d)",
+            "To follow the logs, run `docker compose logs -f api` in your shell.",
+            "```bash",
+            "npm run migrate",
+            "```",
+        )
+        val byCommand = CommandDetector.findCommands(lines, columns = 80).associate { it.command to it.ran }
+        assertEquals(
+            mapOf(
+                "curl -sS https://example.com/api/health | jq ." to true,
+                "docker compose up -d" to true,
+                "docker compose logs -f api" to false,
+                "npm run migrate" to false,
+            ),
+            byCommand,
+        )
+    }
+
+    @Test
     fun screenReaderExposesDetectedCommandsInScreenInfo() {
         val lines = listOf(
             "Everything is ready. Run:",

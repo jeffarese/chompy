@@ -77,6 +77,12 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
     /** Terminals in the theme's colors (true), or in those the Mac sends. The app's own look always takes the Mac's. */
     val terminalColorsFromTheme = bool(TERMINAL_COLORS_FROM_THEME, true)
 
+    /**
+     * A pill over the terminal that copies the newest command an agent or a page suggests. The menu's
+     * Copy command… lists every command on screen either way.
+     */
+    val commandCopyPill = bool(COMMAND_COPY_PILL, true)
+
     /** A tick when keys and buttons are pressed. */
     val haptics = bool(HAPTICS, true)
 
@@ -212,6 +218,7 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
         const val WATCH_IN_BACKGROUND = "watch_in_background"
         const val LAG_NOTE_DISMISSED = "scroll_lag_note_dismissed"
         const val SCROLL_LAG_NOTE = "scroll_lag_note"
+        const val COMMAND_COPY_PILL = "command_copy_pill"
         const val HOME_GROUPING = "home_grouping"
         const val HOME_SHOW_SPACES = "home_show_spaces"
         const val HOME_SHOW_PATHS = "home_show_paths"

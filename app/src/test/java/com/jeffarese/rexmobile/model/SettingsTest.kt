@@ -27,6 +27,7 @@ class SettingsTest {
         assertTrue(s.phoneMode.value)
         assertEquals(KeepScreenOn.WORKING, s.keepScreenOn.value)
         assertTrue(s.haptics.value)
+        assertTrue(s.commandCopyPill.value)
         assertEquals(emptySet<String>(), s.hiddenKeys.value)
         assertTrue(Alert.Kind.entries.all { s.alertShown(it) })
         assertTrue(s.alertVibrate.value)
@@ -47,6 +48,7 @@ class SettingsTest {
         val s = Settings(context, prefs)
         s.keepScreenOn.value = KeepScreenOn.ALWAYS
         s.haptics.value = false
+        s.commandCopyPill.value = false
         s.hiddenKeys.value = setOf("pgup", "~")
         s.mutedAlerts.value = setOf(Alert.Kind.BELL, Alert.Kind.DONE)
         s.alertVibrate.value = false
@@ -55,6 +57,7 @@ class SettingsTest {
         val again = Settings(context, prefs)
         assertEquals(KeepScreenOn.ALWAYS, again.keepScreenOn.value)
         assertFalse(again.haptics.value)
+        assertFalse(again.commandCopyPill.value)
         assertEquals(setOf("pgup", "~"), again.hiddenKeys.value)
         assertFalse(again.alertShown(Alert.Kind.BELL))
         assertFalse(again.alertShown(Alert.Kind.DONE))

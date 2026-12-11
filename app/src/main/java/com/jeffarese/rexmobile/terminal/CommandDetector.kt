@@ -9,6 +9,12 @@ data class DetectedCommand(
     val source: Source = Source.LINE,
 ) {
     enum class Source { PROMPT, CODE_BLOCK, TOOL_CALL, INLINE, LINE }
+
+    /**
+     * A command that has already run: typed after a shell prompt, or an agent's tool call. Still worth
+     * copying from the list of every command, but not worth a pill that pops up on its own.
+     */
+    val ran: Boolean get() = source == Source.PROMPT || source == Source.TOOL_CALL
 }
 
 /**
@@ -39,6 +45,12 @@ object CommandDetector {
 
     /** Executable path like `./gradlew`, `../run.sh`, `~/bin/tool`, `/usr/bin/env`. */
     private val EXEC_PATH = Regex("""^(?:\./|\.\./|~/|/(?:usr|opt|bin|sbin|etc|var|home|Users|Applications|Library)/)[\w./\-+@]+(?:\s|$)""")
+
+    /** Extensions of files a path can run as a program; any other extension (`.png`, `.md`, `.json`) is a file to open, not a command. */
+    private val RUNNABLE_EXTENSIONS = setOf(
+        "sh", "bash", "zsh", "fish", "command", "tool", "py", "rb", "pl", "js", "mjs", "cjs", "ts", "php", "lua", "kts",
+        "exe", "bin", "run", "appimage",
+    )
 
     /** Shell fence opening line. */
     private val FENCE_OPEN = Regex("""^\s*```([A-Za-z0-9_+-]*)\s*$""")
@@ -333,9 +345,12 @@ object CommandDetector {
         val withoutEnv = ENV_PREFIX.replaceFirst(s, "").trim()
         if (withoutEnv.isEmpty()) return false
 
-        if (EXEC_PATH.containsMatchIn(withoutEnv)) return !looksLikeProse(withoutEnv)
-
         val tokens = withoutEnv.split(Regex("""\s+"""))
+
+        if (EXEC_PATH.containsMatchIn(withoutEnv)) {
+            return isRunnablePath(tokens.first(), hasArguments = tokens.size > 1, strict = strict) && !looksLikeProse(withoutEnv)
+        }
+
         val head = tokens.firstOrNull()?.lowercase() ?: return false
         // Reject capitalized words (prose sentences) in strict mode unless preceded by ENV=.
         val rawFirst = withoutEnv.substringBefore(' ')
@@ -367,6 +382,24 @@ object CommandDetector {
         }
 
         return false
+    }
+
+    /**
+     * Whether [path], the first word of a candidate, names something that runs rather than a file or
+     * folder: a picture the user attached (`~/.local/state/rex/uploads/…/3861.png`) is no command.
+     * On a line of its own ([strict]), a bare absolute or home path with no arguments must sit in a
+     * `bin` folder or be a script, since a lone path is far more often a file being talked about.
+     */
+    private fun isRunnablePath(path: String, hasArguments: Boolean, strict: Boolean): Boolean {
+        if (path.endsWith('/')) return false
+        val name = path.substringAfterLast('/')
+        val dot = name.lastIndexOf('.')
+        val extension = if (dot > 0) name.substring(dot + 1).lowercase() else ""
+        // `python3.12` and `node-20.1` carry a version, not a file type.
+        val script = extension.isNotEmpty() && extension in RUNNABLE_EXTENSIONS
+        if (extension.isNotEmpty() && !script && !extension.all { it.isDigit() }) return false
+        if (!strict || hasArguments || path.startsWith("./") || path.startsWith("../")) return true
+        return script || Regex("""/s?bin/""").containsMatchIn(path)
     }
 
     private fun hasShellSyntax(s: String): Boolean =
