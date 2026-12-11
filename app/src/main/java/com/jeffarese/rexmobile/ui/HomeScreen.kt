@@ -61,7 +61,9 @@ import androidx.compose.material.icons.outlined.Laptop
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.ui.draw.shadow
 import androidx.compose.material.icons.automirrored.outlined.ViewQuilt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -138,6 +140,7 @@ import androidx.compose.ui.unit.sp
 import com.jeffarese.rexmobile.model.AppModel
 import com.jeffarese.rexmobile.model.BlockMeta
 import com.jeffarese.rexmobile.model.ConnStatus
+import com.jeffarese.rexmobile.model.HomeGrouping
 import com.jeffarese.rexmobile.model.HostConfig
 import com.jeffarese.rexmobile.model.HostConnection
 import com.jeffarese.rexmobile.model.HostState
@@ -167,7 +170,7 @@ import java.time.Instant
 data class Target(val hostId: String, val sessionId: String, val windowId: String, val blockId: String?)
 
 /** How long a host with sessions may be away before Home shows them as out of date. */
-private const val STALE_AFTER_MS = 1000L
+private const val STALE_AFTER_MS = 4_000L
 
 /** The longest a pull to refresh waits for the hosts to be back before it names those that aren't. */
 internal const val REFRESH_MS = 6_000L
@@ -194,6 +197,11 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
     val list = rememberLazyListState()
     val context = LocalContext.current
     var updateSheet by remember { mutableStateOf(false) }
+    var viewSheet by remember { mutableStateOf(false) }
+    var launcherSheet by remember { mutableStateOf(false) }
+    val grouping by model.settings.homeGrouping.flow.collectAsState()
+    val showSpaces by model.settings.homeShowSpaces.flow.collectAsState()
+    val showPaths by model.settings.homeShowPaths.flow.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     // Done and failed cards cleared with a swipe or their group's Clear. They hide at once but are marked seen only
     // when the snackbar goes without an Undo, or Home does, so Undo has nothing to take back.
@@ -270,11 +278,10 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
     }
 
     val stale = rememberStaleHosts(hosts)
-    // What an unreachable host last said may no longer be true, so it isn't counted or offered as waiting.
-    val live = hosts.filter { it.first.id !in stale }
-    val board = remember(live) { agentBoard(live.map { (c, st) -> c.config to st }) }.filterNot { cleared[it.key]?.hides(it) == true }
-    val needsYou = board.count { it.group == BoardGroup.NEEDS_YOU }
-    val working = board.count { it.group == BoardGroup.WORKING }
+    val board = remember(hosts) { agentBoard(hosts.map { (c, st) -> c.config to st }) }
+        .filterNot { cleared[it.key]?.hides(it) == true }
+    val needsYou = board.count { it.group == BoardGroup.NEEDS_YOU && it.hostId !in stale }
+    val working = board.count { it.group == BoardGroup.WORKING && it.hostId !in stale }
     // A search hides the board, and with it the answers.
     if (query.isBlank()) {
         prompts.ReadScreens(model, board, online = hosts.filter { it.second.status == ConnStatus.ONLINE }.map { it.first.id }.toSet())
@@ -362,100 +369,229 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
                 }
                 item("update") { UpdateCard(model.updater, onOpen = { updateSheet = true }) }
                 if (searching) item("search") { SearchField(query, autoFocus = focusSearch, onFocused = { focusSearch = false }) { query = it } }
-                // The agents first, most urgent at the top; the tabs follow. Each card is its own item, so one
-                // that moves between groups (working to needs you, say) slides there rather than jumping.
-                if (board.isNotEmpty() && query.isBlank()) {
-                    val multiHost = live.size > 1
-                    board.groupBy { it.group }.toSortedMap().forEach { (group, entries) ->
-                        // What's done or failed has only to be looked at, so it can be put away unopened; what needs
-                        // you or still works can't.
-                        val clearable = group == BoardGroup.FAILED || group == BoardGroup.DONE
-                        item("board-${group.name}") {
-                            BoardHeader(group, entries.size, onClear = if (clearable) ({ clear(entries) }) else null, Modifier.animateItem())
-                        }
-                        itemsIndexed(entries, key = { _, e -> "agent-${e.key}" }) { i, e ->
-                            AgentCard(
-                                e, multiHost, now, first = i == 0, last = i == entries.lastIndex, onOpen,
-                                onClear = if (clearable) ({ clear(listOf(e)) }) else null,
-                                prompt = prompts.promptOf(e), answering = prompts.answering[e.key],
-                                onAnswer = { p, o -> answer(e, p, o) }, modifier = Modifier.animateItem(),
-                            )
-                        }
-                    }
-                    item("board-end") { Spacer(Modifier.height(6.dp)) }
-                }
+                val multiHost = hosts.size > 1
+                val effectiveGrouping = if (query.isNotBlank()) HomeGrouping.SPACES else grouping
+
                 if (shown.isEmpty()) item("empty") { EmptyState(onHosts) }
-                if (nothingShown) item("no-match") { NothingShown(query, watchOnly, onShowAll = { setWatchOnly(false) }) }
-                shown.forEach { (conn, state, sessions) ->
-                    val isStale = conn.id in stale
-                    item("host-${conn.id}") { Box(Modifier.animateItem()) { HostHeader(conn, state, isStale) } }
-                    if (state.sessions.isEmpty()) {
-                        item("host-status-${conn.id}") { Box(Modifier.animateItem()) { HostStatusCard(conn, state) } }
-                    }
-                    sessions.forEach { (s, windows) ->
-                        // A session the search or filter empties is left out; the card above says so if all are.
-                        if (filtering && windows.isEmpty()) return@forEach
-                        val view = state.views[s.sessionId]
-                        val key = "${conn.id}/${s.sessionId}"
-                        val isCollapsed = key in collapsed && query.isBlank()
-                        // Every tab is on the board: the session is a line, there to open a new tab in.
-                        val allOnBoard = windows.isEmpty() && view?.windows.orEmpty().any { (conn.id to it.windowId) in onBoard }
-                        item("session-$key") {
-                            SessionHeader(
-                                label = view?.label ?: s.label,
-                                collapsed = isCollapsed,
-                                count = windows.size,
-                                onBoard = allOnBoard,
-                                adding = key in addingTab,
-                                onToggle = { collapsed = if (key in collapsed) collapsed - key else collapsed + key },
-                                onAdd = {
-                                    if (key !in addingTab) {
-                                        addingTab = addingTab + key
-                                        scope.launch {
-                                            val wid = try {
-                                                attempt(context, conn, "open a tab") { conn.newWindow(s.sessionId) }
-                                            } finally {
-                                                addingTab = addingTab - key
-                                            }
-                                            if (wid != null) onOpen(Target(conn.id, s.sessionId, wid, null))
+
+                when (effectiveGrouping) {
+                    HomeGrouping.SPACES -> {
+                        if (board.isNotEmpty() && query.isBlank()) {
+                            board.groupBy { it.group }.toSortedMap().forEach { (group, entries) ->
+                                val clearable = group == BoardGroup.FAILED || group == BoardGroup.DONE
+                                item("board-${group.name}") {
+                                    BoardHeader(group, entries.size, onClear = if (clearable) ({ clear(entries) }) else null, Modifier.animateItem())
+                                }
+                                itemsIndexed(entries, key = { _, e -> "agent-${e.key}" }) { i, e ->
+                                    val entryStale = e.hostId in stale
+                                    AgentCard(
+                                        e, multiHost, now, first = i == 0, last = i == entries.lastIndex, onOpen,
+                                        onClear = if (clearable) ({ clear(listOf(e)) }) else null,
+                                        prompt = if (entryStale) null else prompts.promptOf(e),
+                                        answering = prompts.answering[e.key],
+                                        onAnswer = { p, o -> answer(e, p, o) },
+                                        live = !entryStale,
+                                        showSpace = showSpaces,
+                                        showPath = showPaths,
+                                        modifier = Modifier.animateItem().dimmed(entryStale),
+                                    )
+                                }
+                            }
+                            item("board-end") { Spacer(Modifier.height(6.dp)) }
+                        }
+                        if (nothingShown) item("no-match") { NothingShown(query, watchOnly, onShowAll = { setWatchOnly(false) }) }
+                        shown.forEach { (conn, state, sessions) ->
+                            val isStale = conn.id in stale
+                            val allRemaining = sessions.flatMap { (s, ws) -> ws.map { s.sessionId to it } }
+                            val hideEmptyHost = !showSpaces && watchOnly && state.sessions.isNotEmpty() && allRemaining.isEmpty()
+                            if (hideEmptyHost) return@forEach
+                            item("host-${conn.id}") { HostHeader(conn, state, isStale) }
+                            if (state.sessions.isEmpty()) {
+                                item("host-status-${conn.id}") { HostStatusCard(conn, state) }
+                            } else if (!showSpaces) {
+                                if (allRemaining.isNotEmpty()) {
+                                    item("host-flat-windows-${conn.id}") {
+                                        Box(Modifier.dimmed(isStale)) {
+                                            MixedWindowGroup(conn, allRemaining, state.blocks, live = !isStale, showPath = showPaths, onOpen = onOpen)
                                         }
                                     }
-                                },
-                                modifier = Modifier.animateItem().dimmed(isStale),
-                            )
-                        }
-                        item("windows-$key") {
-                            AnimatedVisibility(
-                                !isCollapsed && !allOnBoard, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut(),
-                                modifier = Modifier.animateItem().dimmed(isStale),
-                            ) {
-                                if (windows.isEmpty()) EmptySession(loaded = view != null)
-                                else WindowGroup(conn, s.sessionId, windows, state.blocks, live = !isStale, onOpen)
+                                }
+                            } else {
+                                sessions.forEach { (s, windows) ->
+                                    if (filtering && windows.isEmpty()) return@forEach
+                                    val view = state.views[s.sessionId]
+                                    val key = "${conn.id}/${s.sessionId}"
+                                    val isCollapsed = key in collapsed && query.isBlank()
+                                    val allOnBoard = windows.isEmpty() && view?.windows.orEmpty().any { w -> (conn.id to w.windowId) in onBoard }
+                                    item("session-$key") {
+                                        SessionHeader(
+                                            label = view?.label ?: s.label,
+                                            collapsed = isCollapsed,
+                                            count = windows.size,
+                                            onBoard = allOnBoard,
+                                            adding = key in addingTab,
+                                            onToggle = { collapsed = if (key in collapsed) collapsed - key else collapsed + key },
+                                            onAdd = {
+                                                if (key !in addingTab) {
+                                                    addingTab = addingTab + key
+                                                    scope.launch {
+                                                        val wid = try {
+                                                            attempt(context, conn, "open a tab") { conn.newWindow(s.sessionId) }
+                                                        } finally {
+                                                            addingTab = addingTab - key
+                                                        }
+                                                        if (wid != null) onOpen(Target(conn.id, s.sessionId, wid, null))
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.dimmed(isStale),
+                                        )
+                                    }
+                                    item("windows-$key") {
+                                        AnimatedVisibility(
+                                            !isCollapsed && !allOnBoard, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut(),
+                                            modifier = Modifier.dimmed(isStale),
+                                        ) {
+                                            if (windows.isEmpty()) EmptySession(loaded = view != null)
+                                            else WindowGroup(conn, s.sessionId, windows, state.blocks, live = !isStale, showPath = showPaths, onOpen = onOpen)
+                                        }
+                                    }
+                                }
                             }
+                        }
+                    }
+
+                    HomeGrouping.STATUS -> {
+                        if (board.isNotEmpty()) {
+                            board.groupBy { it.group }.toSortedMap().forEach { (group, entries) ->
+                                val clearable = group == BoardGroup.FAILED || group == BoardGroup.DONE
+                                item("board-${group.name}") {
+                                    BoardHeader(group, entries.size, onClear = if (clearable) ({ clear(entries) }) else null, Modifier.animateItem())
+                                }
+                                itemsIndexed(entries, key = { _, e -> "agent-${e.key}" }) { i, e ->
+                                    val entryStale = e.hostId in stale
+                                    AgentCard(
+                                        e, multiHost, now, first = i == 0, last = i == entries.lastIndex, onOpen,
+                                        onClear = if (clearable) ({ clear(listOf(e)) }) else null,
+                                        prompt = if (entryStale) null else prompts.promptOf(e),
+                                        answering = prompts.answering[e.key],
+                                        onAnswer = { p, o -> answer(e, p, o) },
+                                        live = !entryStale,
+                                        showSpace = showSpaces,
+                                        showPath = showPaths,
+                                        modifier = Modifier.animateItem().dimmed(entryStale),
+                                    )
+                                }
+                            }
+                        } else if (shown.isNotEmpty()) {
+                            item("status-quiet") {
+                                QuietAgentsCard(watchOnly = watchOnly, onLaunch = { launcherSheet = true }, onShowAll = { setWatchOnly(false) })
+                            }
+                        }
+                        if (!watchOnly) {
+                            val idleItems = collectIdleItems(shown, stale)
+                            if (idleItems.isNotEmpty()) {
+                                item("status-idle-header") { GroupSectionHeader("Other terminals", idleItems.size) }
+                                item("status-idle-list") { FlatItemsCard(idleItems, showHost = multiHost, showSpace = showSpaces, showPath = showPaths, onOpen = onOpen) }
+                            }
+                        }
+                        shown.filter { it.state.sessions.isEmpty() && it.state.status != ConnStatus.ONLINE }.forEach { (conn, state, _) ->
+                            item("host-offline-${conn.id}") { HostHeader(conn, state, stale = conn.id in stale) }
+                            item("host-offline-card-${conn.id}") { HostStatusCard(conn, state) }
+                        }
+                    }
+
+                    HomeGrouping.MACHINE -> {
+                        val groups = groupByMachine(hosts, stale, board, watchOnly)
+                        if (groups.isEmpty() && shown.isNotEmpty()) {
+                            item("machine-quiet") { QuietAgentsCard(watchOnly = watchOnly, onLaunch = { launcherSheet = true }, onShowAll = { setWatchOnly(false) }) }
+                        }
+                        groups.forEach { mg ->
+                            item("machine-header-${mg.key}") { MachineGroupHeader(mg.label, mg.icon, mg.status, mg.items.size, mg.stale) }
+                            if (mg.items.isEmpty() && mg.emptyHost != null) {
+                                item("machine-status-${mg.key}") { HostStatusCard(mg.emptyHost.first, mg.emptyHost.second) }
+                            } else {
+                                itemsIndexed(mg.items, key = { _, it -> "machine-item-${mg.key}-${it.key}" }) { idx, entry ->
+                                    val first = idx == 0
+                                    val last = idx == mg.items.lastIndex
+                                    if (entry.boardEntry != null) {
+                                        val be = entry.boardEntry
+                                        val clearable = be.group == BoardGroup.FAILED || be.group == BoardGroup.DONE
+                                        AgentCard(
+                                            be, showHost = false, now = now, first = first, last = last, onOpen = onOpen,
+                                            onClear = if (clearable) ({ clear(listOf(be)) }) else null,
+                                            prompt = if (mg.stale) null else prompts.promptOf(be),
+                                            answering = prompts.answering[be.key],
+                                            onAnswer = { p, o -> answer(be, p, o) },
+                                            live = !mg.stale,
+                                            showSpace = showSpaces,
+                                            showPath = showPaths,
+                                            modifier = Modifier.animateItem().dimmed(mg.stale),
+                                        )
+                                    } else {
+                                        FlatItemRowCard(entry, showHost = false, showSpace = showSpaces, showPath = showPaths, first = first, last = last, onOpen = onOpen, modifier = Modifier.dimmed(mg.stale))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HomeGrouping.FLAT -> {
+                        val allFlat = collectAllFlatItems(hosts, stale, board, watchOnly)
+                        if (allFlat.isEmpty() && shown.isNotEmpty()) {
+                            item("flat-quiet") { QuietAgentsCard(watchOnly = watchOnly, onLaunch = { launcherSheet = true }, onShowAll = { setWatchOnly(false) }) }
+                        } else {
+                            itemsIndexed(allFlat, key = { _, it -> "flat-${it.key}" }) { idx, entry ->
+                                val first = idx == 0
+                                val last = idx == allFlat.lastIndex
+                                if (entry.boardEntry != null) {
+                                    val be = entry.boardEntry
+                                    val clearable = be.group == BoardGroup.FAILED || be.group == BoardGroup.DONE
+                                    AgentCard(
+                                        be, showHost = multiHost, now = now, first = first, last = last, onOpen = onOpen,
+                                        onClear = if (clearable) ({ clear(listOf(be)) }) else null,
+                                        prompt = if (entry.stale) null else prompts.promptOf(be),
+                                        answering = prompts.answering[be.key],
+                                        onAnswer = { p, o -> answer(be, p, o) },
+                                        live = !entry.stale,
+                                        showSpace = showSpaces,
+                                        showPath = showPaths,
+                                        modifier = Modifier.animateItem().dimmed(entry.stale),
+                                    )
+                                } else {
+                                    FlatItemRowCard(entry, showHost = multiHost, showSpace = showSpaces, showPath = showPaths, first = first, last = last, onOpen = onOpen, modifier = Modifier.dimmed(entry.stale))
+                                }
+                            }
+                        }
+                        shown.filter { it.state.sessions.isEmpty() && it.state.status != ConnStatus.ONLINE }.forEach { (conn, state, _) ->
+                            item("flat-offline-${conn.id}") { HostHeader(conn, state, stale = conn.id in stale) }
+                            item("flat-offline-card-${conn.id}") { HostStatusCard(conn, state) }
                         }
                     }
                 }
             }
         }
 
-        // The list scrolls under the see-through status bar; this keeps the clock and icons readable over it.
         Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(Rex.bg.copy(alpha = .92f)))
 
+        val viewCustomized = grouping != HomeGrouping.SPACES || !showSpaces || !showPaths
         BottomBar(
             watchOnly = watchOnly,
+            viewCustomized = viewCustomized,
             searching = searching,
             hasUnseen = board.any { it.group != BoardGroup.WORKING },
             updatePending = updatePending(model.updater),
             onSettings = onSettings,
+            onView = { viewSheet = true },
             onWatch = { setWatchOnly(!watchOnly) },
             onSearch = {
                 searching = !searching
                 if (searching) {
                     focusSearch = true
-                    // The box goes at the top of the list, which may be scrolled away; it takes the focus once it shows.
                     scope.launch { list.animateScrollToItem(0) }
                 } else query = ""
             },
+            onAdd = { launcherSheet = true },
             modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = MAX_CONTENT_WIDTH),
         )
 
@@ -467,6 +603,28 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
         ) { Snackbar(it, containerColor = Rex.surfaceHigh, contentColor = Rex.text, actionColor = Rex.accent) }
     }
     if (updateSheet) UpdateSheet(model.updater, onDismiss = { updateSheet = false })
+    if (viewSheet) {
+        HomeViewSheet(
+            grouping = grouping,
+            showSpaces = showSpaces,
+            showPaths = showPaths,
+            watchOnly = watchOnly,
+            onGrouping = { model.settings.homeGrouping.value = it },
+            onShowSpaces = { model.settings.homeShowSpaces.value = it },
+            onShowPaths = { model.settings.homeShowPaths.value = it },
+            onWatchOnly = ::setWatchOnly,
+            onDismiss = { viewSheet = false },
+        )
+    }
+    if (launcherSheet) {
+        NewLauncherSheet(
+            model = model,
+            hosts = hosts,
+            onLaunched = onOpen,
+            onHosts = onHosts,
+            onDismiss = { launcherSheet = false },
+        )
+    }
 }
 
 /** A card cleared from the board, and the results it showed, so that a newer one shows again. */
@@ -771,6 +929,9 @@ private fun AgentCard(
     prompt: PanePrompt? = null,
     answering: PromptOption? = null,
     onAnswer: (PanePrompt, PromptOption) -> Unit = { _, _ -> },
+    live: Boolean = true,
+    showSpace: Boolean = true,
+    showPath: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val status = e.meta.status
@@ -816,13 +977,15 @@ private fun AgentCard(
                         }
                         // Where it runs. The title and message come from the program, so this is what tells a real
                         // agent from a program dressed up as one in another terminal, as OSC 7501 asks.
-                        val source = agentSource(e, title, showHost)
+                        val source = agentSource(e, title, showHost, showSpace = showSpace, showPath = showPath)
                         if (source != null) {
                             Text(source, color = Rex.textFaint, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Spacer(Modifier.width(10.dp))
-                    if (e.group == BoardGroup.WORKING) WorkingDots(color = color)
+                    if (e.group == BoardGroup.WORKING) {
+                        if (live) WorkingDots(color = color)
+                    }
                     // Spoken in the card's state, in words rather than as "4m".
                     else since(status?.updatedAt, now)?.let { Text(it, color = Rex.textFaint, fontSize = 13.sp, modifier = Modifier.clearAndSetSemantics {}) }
                 }
@@ -918,11 +1081,19 @@ internal fun withoutTitle(text: String?, title: String): String? {
  * Where an agent runs: its host when there are several, its session and its folder. A session named like the
  * task or the folder (a session "billing" in ~/src/billing) says nothing more, so it's left out.
  */
-internal fun agentSource(e: BoardEntry, title: String, showHost: Boolean): String? {
-    val path = prettyPath(e.meta.pwd)
-    val session = e.sessionLabel?.trim()?.takeIf {
-        it.isNotEmpty() && !it.equals(title, ignoreCase = true) && !it.equals(path?.substringAfterLast('/'), ignoreCase = true)
-    }
+internal fun agentSource(
+    e: BoardEntry,
+    title: String,
+    showHost: Boolean,
+    showSpace: Boolean = true,
+    showPath: Boolean = true,
+): String? {
+    val path = if (showPath) prettyPath(e.meta.pwd) else null
+    val session = if (showSpace) {
+        e.sessionLabel?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(title, ignoreCase = true) && !it.equals(prettyPath(e.meta.pwd)?.substringAfterLast('/'), ignoreCase = true)
+        }
+    } else null
     return listOfNotNull(e.hostLabel.takeIf { showHost }, session, path).joinToString(" · ").ifEmpty { null }
 }
 
@@ -988,6 +1159,19 @@ private fun HostHeader(conn: HostConnection, state: HostState, stale: Boolean) {
                 )
                 Spacer(Modifier.width(10.dp))
                 ConnectionDot(state.status)
+                if (stale) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        when (state.status) {
+                            ConnStatus.IDLE -> "Paused"
+                            ConnStatus.OFFLINE -> "Offline"
+                            else -> "Reconnecting"
+                        },
+                        color = Rex.textFaint,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                    )
+                }
             }
             Box {
                 IconButton(onClick = { menu = true }, modifier = Modifier.size(40.dp)) { Icon(Icons.Outlined.MoreHoriz, "Host menu", tint = Rex.textDim) }
@@ -997,7 +1181,16 @@ private fun HostHeader(conn: HostConnection, state: HostState, stale: Boolean) {
                 }
             }
         }
-        if (stale) StaleLine(conn, state)
+        if (stale && state.status == ConnStatus.OFFLINE && state.error != null) {
+            Text(
+                hint(classify(state.error), conn.config.url, state.error),
+                color = Rex.textFaint,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 34.dp, end = 12.dp, bottom = 2.dp),
+            )
+        }
     }
     if (newSession) NewSessionDialog(conn, onClose = { newSession = false })
 }
@@ -1076,17 +1269,19 @@ private fun NewSessionDialog(conn: HostConnection, onClose: () -> Unit) {
 
 @Composable
 fun ConnectionDot(status: ConnStatus) {
-    when (status) {
-        ConnStatus.CONNECTING -> WaitingSpinner(Modifier.size(12.dp), color = Rex.textDim)
-        else -> Box(
-            Modifier.size(8.dp).clip(CircleShape).background(
-                when (status) {
-                    ConnStatus.ONLINE -> Rex.online
-                    ConnStatus.OFFLINE -> Rex.offline
-                    else -> Rex.textFaint
-                },
-            ),
-        )
+    Box(Modifier.size(12.dp), contentAlignment = Alignment.Center) {
+        when (status) {
+            ConnStatus.CONNECTING -> WaitingSpinner(Modifier.size(12.dp), color = Rex.textDim)
+            else -> Box(
+                Modifier.size(8.dp).clip(CircleShape).background(
+                    when (status) {
+                        ConnStatus.ONLINE -> Rex.online
+                        ConnStatus.OFFLINE -> Rex.offline
+                        else -> Rex.textFaint
+                    },
+                ),
+            )
+        }
     }
 }
 
@@ -1188,6 +1383,7 @@ private fun WindowGroup(
     windows: List<WindowView>,
     metas: Map<String, BlockMeta>,
     live: Boolean,
+    showPath: Boolean = true,
     onOpen: (Target) -> Unit,
 ) {
     if (windows.isEmpty()) return
@@ -1205,7 +1401,7 @@ private fun WindowGroup(
             val isClosing = w.windowId in closing
             Box {
                 WindowRow(
-                    w, metas, live = live, closing = isClosing,
+                    w, metas, live = live, closing = isClosing, showPath = showPath,
                     modifier = Modifier.testTag("window:${w.windowId}").combinedClickable(
                         enabled = !isClosing,
                         onClick = { onOpen(Target(conn.id, sessionId, w.windowId, null)) },
@@ -1243,11 +1439,19 @@ private fun WindowGroup(
 
 /** One tab. [live] is false while its host is unreachable, when a working agent may well have stopped. */
 @Composable
-private fun WindowRow(w: WindowView, metas: Map<String, BlockMeta>, live: Boolean, closing: Boolean, modifier: Modifier = Modifier) {
+private fun WindowRow(
+    w: WindowView,
+    metas: Map<String, BlockMeta>,
+    live: Boolean,
+    closing: Boolean,
+    showPath: Boolean = true,
+    extraSource: String? = null,
+    modifier: Modifier = Modifier,
+) {
     val bid = representativeBlock(w, metas)
     val meta = bid?.let { metas[it] }
     val title = windowTitle(w, meta)
-    val path = prettyPath(meta?.pwd)
+    val path = if (showPath) prettyPath(meta?.pwd) else null
     val unseen = w.blocks.any { metas[it.blockId]?.unseen == true }
     val status = meta?.status
     // Working dots would claim the agent is still at it, which an unreachable host can't confirm.
@@ -1284,8 +1488,7 @@ private fun WindowRow(w: WindowView, metas: Map<String, BlockMeta>, live: Boolea
                 status?.state == "blocked" -> status.msg ?: kindText(status)
                 status?.state == "error" -> status.msg ?: "Failed"
                 notification != null -> notification
-                !titleIsProgram(meta, title) && path != null -> path
-                else -> null
+                else -> listOfNotNull(extraSource, path.takeIf { !titleIsProgram(meta, title) }).joinToString(" · ").ifEmpty { null }
             }
             if (!sub.isNullOrBlank()) {
                 Text(
@@ -1439,16 +1642,18 @@ private fun EmptyState(onHosts: () -> Unit) {
 @Composable
 private fun BottomBar(
     watchOnly: Boolean,
+    viewCustomized: Boolean,
     searching: Boolean,
     hasUnseen: Boolean,
     updatePending: Boolean,
     onSettings: () -> Unit,
+    onView: () -> Unit,
     onWatch: () -> Unit,
     onSearch: () -> Unit,
+    onAdd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
-        // Rides above the keyboard while search has it up.
         modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 18.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1461,6 +1666,12 @@ private fun BottomBar(
                 if (updatePending) Box(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 9.dp).size(8.dp).clip(CircleShape).background(Rex.accent))
             }
             Box {
+                IconButton(onClick = onView) {
+                    Icon(Icons.Outlined.Tune, "Configure home view", tint = if (viewCustomized) Rex.accent else Rex.text)
+                }
+                if (viewCustomized) Box(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 9.dp).size(7.dp).clip(CircleShape).background(Rex.accent))
+            }
+            Box {
                 IconButton(onClick = onWatch) {
                     Icon(Icons.Outlined.Visibility, if (watchOnly) "Show all tabs" else "Show agents only", tint = if (watchOnly) Rex.accent else Rex.text)
                 }
@@ -1469,9 +1680,294 @@ private fun BottomBar(
         }
         Spacer(Modifier.weight(1f))
         Box(
-            Modifier.size(52.dp).clip(CircleShape).background(if (searching) Rex.accent else Rex.surfaceHigh.copy(alpha = 0.96f))
+            Modifier.size(48.dp).clip(CircleShape).background(if (searching) Rex.accent else Rex.surfaceHigh.copy(alpha = 0.96f))
                 .border(0.5.dp, Rex.divider, CircleShape).clickable(onClick = onSearch),
             contentAlignment = Alignment.Center,
-        ) { Icon(if (searching) Icons.Outlined.Close else Icons.Outlined.Search, "Search", tint = Rex.text) }
+        ) { Icon(if (searching) Icons.Outlined.Close else Icons.Outlined.Search, "Search", tint = if (searching) Rex.onAccent else Rex.text) }
+        Spacer(Modifier.width(10.dp))
+        Box(
+            Modifier.size(52.dp).shadow(8.dp, CircleShape).clip(CircleShape).background(Rex.accent)
+                .clickable(onClick = onAdd),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Outlined.Add, "New terminal or agent", tint = Rex.onAccent, modifier = Modifier.size(26.dp)) }
+    }
+}
+
+private data class FlatHomeItem(
+    val key: String,
+    val hostId: String,
+    val hostLabel: String,
+    val machineLabel: String,
+    val sessionId: String,
+    val spaceLabel: String?,
+    val window: WindowView,
+    val metas: Map<String, BlockMeta>,
+    val boardEntry: BoardEntry? = null,
+    val stale: Boolean = false,
+) {
+    val urgencyRank: Int get() = when (boardEntry?.group) {
+        BoardGroup.NEEDS_YOU -> 0
+        BoardGroup.FAILED -> 1
+        BoardGroup.DONE -> 2
+        BoardGroup.WORKING -> 3
+        null -> 4
+    }
+}
+
+private data class MachineGroup(
+    val key: String,
+    val label: String,
+    val icon: String?,
+    val status: ConnStatus,
+    val stale: Boolean,
+    val items: List<FlatHomeItem>,
+    val emptyHost: Pair<HostConnection, HostState>? = null,
+)
+
+private fun collectIdleItems(shown: List<ShownHost>, stale: Set<String>): List<FlatHomeItem> = shown.flatMap { (conn, state, sessions) ->
+    val isStale = conn.id in stale
+    sessions.flatMap { (s, windows) ->
+        val viewLabel = state.views[s.sessionId]?.label ?: s.label
+        windows.map { w ->
+            FlatHomeItem(
+                key = "${conn.id}/${s.sessionId}/${w.windowId}",
+                hostId = conn.id,
+                hostLabel = conn.config.label,
+                machineLabel = conn.config.label,
+                sessionId = s.sessionId,
+                spaceLabel = viewLabel,
+                window = w,
+                metas = state.blocks,
+                boardEntry = null,
+                stale = isStale,
+            )
+        }
+    }
+}
+
+private fun collectAllFlatItems(
+    hosts: List<Pair<HostConnection, HostState>>,
+    stale: Set<String>,
+    board: List<BoardEntry>,
+    watchOnly: Boolean,
+): List<FlatHomeItem> {
+    val onBoard = board.map { it.hostId to it.blockId }.toSet()
+    val stateByHost = hosts.associate { it.first.id to it.second }
+    val out = mutableListOf<FlatHomeItem>()
+    board.forEach { be ->
+        val st = stateByHost[be.hostId] ?: return@forEach
+        out += FlatHomeItem(
+            key = "agent:${be.key}",
+            hostId = be.hostId,
+            hostLabel = be.hostLabel,
+            machineLabel = be.hostLabel,
+            sessionId = be.sessionId,
+            spaceLabel = be.sessionLabel,
+            window = be.window,
+            metas = st.blocks,
+            boardEntry = be,
+            stale = be.hostId in stale,
+        )
+    }
+    if (!watchOnly) {
+        hosts.forEach { (conn, state) ->
+            val isStale = conn.id in stale
+            state.sessions.forEach { s ->
+                val viewLabel = state.views[s.sessionId]?.label ?: s.label
+                state.views[s.sessionId]?.windows.orEmpty().forEach { w ->
+                    if (w.blocks.any { (conn.id to it.blockId) in onBoard }) return@forEach
+                    out += FlatHomeItem(
+                        key = "win:${conn.id}/${s.sessionId}/${w.windowId}",
+                        hostId = conn.id,
+                        hostLabel = conn.config.label,
+                        machineLabel = conn.config.label,
+                        sessionId = s.sessionId,
+                        spaceLabel = viewLabel,
+                        window = w,
+                        metas = state.blocks,
+                        boardEntry = null,
+                        stale = isStale,
+                    )
+                }
+            }
+        }
+    }
+    return out.sortedWith(compareBy<FlatHomeItem> { it.urgencyRank }.thenBy { it.machineLabel.lowercase() })
+}
+
+private fun groupByMachine(
+    hosts: List<Pair<HostConnection, HostState>>,
+    stale: Set<String>,
+    board: List<BoardEntry>,
+    watchOnly: Boolean,
+): List<MachineGroup> {
+    val all = collectAllFlatItems(hosts, stale, board, watchOnly)
+    val byMachine = LinkedHashMap<String, MutableList<FlatHomeItem>>()
+    all.forEach { item -> byMachine.getOrPut(item.machineLabel) { mutableListOf() } += item }
+    val hostMetaByName = hosts.associateBy { it.first.config.label }
+    val out = mutableListOf<MachineGroup>()
+    byMachine.forEach { (machine, items) ->
+        val hostPair = hostMetaByName[machine] ?: hosts.firstOrNull { it.first.id == items.first().hostId }
+        out += MachineGroup(
+            key = machine,
+            label = machine,
+            icon = hostPair?.first?.config?.icon ?: "desktop",
+            status = hostPair?.second?.status ?: ConnStatus.ONLINE,
+            stale = items.all { it.stale },
+            items = items.sortedBy { it.urgencyRank },
+        )
+    }
+    hosts.forEach { pair ->
+        val label = pair.first.config.label
+        if (label !in byMachine && pair.second.sessions.isEmpty()) {
+            out += MachineGroup(
+                key = "host:${pair.first.id}",
+                label = label,
+                icon = pair.first.config.icon,
+                status = pair.second.status,
+                stale = pair.first.id in stale,
+                items = emptyList(),
+                emptyHost = pair,
+            )
+        }
+    }
+    return out
+}
+
+@Composable
+private fun GroupSectionHeader(title: String, count: Int) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, color = Rex.textDim, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Spacer(Modifier.width(6.dp))
+        Text("$count", color = Rex.textFaint, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun MachineGroupHeader(label: String, icon: String?, status: ConnStatus, count: Int, stale: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            if (icon == "desktop" || icon == "studio") Icons.Outlined.Computer else Icons.Outlined.Laptop,
+            null, tint = Rex.textDim, modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(label, style = MaterialTheme.typography.titleMedium, color = Rex.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Spacer(Modifier.width(8.dp))
+        ConnectionDot(status)
+        if (stale) {
+            Spacer(Modifier.width(8.dp))
+            Text(if (status == ConnStatus.OFFLINE) "Offline" else "Reconnecting", color = Rex.textFaint, fontSize = 12.sp)
+        }
+        Spacer(Modifier.weight(1f))
+        if (count > 0) Text("$count", color = Rex.textFaint, fontSize = 13.sp)
+    }
+}
+
+@Composable
+private fun MixedWindowGroup(
+    conn: HostConnection,
+    items: List<Pair<String, WindowView>>,
+    metas: Map<String, BlockMeta>,
+    live: Boolean,
+    showPath: Boolean,
+    onOpen: (Target) -> Unit,
+) {
+    if (items.isEmpty()) return
+    Column(
+        Modifier.padding(horizontal = 16.dp, vertical = 2.dp).fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp)).background(Rex.surface),
+    ) {
+        items.forEachIndexed { i, (sid, w) ->
+            WindowRow(
+                w, metas, live = live, closing = false, showPath = showPath,
+                modifier = Modifier.clickable { onOpen(Target(conn.id, sid, w.windowId, null)) },
+            )
+            if (i < items.lastIndex) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
+        }
+    }
+}
+
+@Composable
+private fun FlatItemsCard(
+    items: List<FlatHomeItem>,
+    showHost: Boolean,
+    showSpace: Boolean,
+    showPath: Boolean,
+    onOpen: (Target) -> Unit,
+) {
+    Column(
+        Modifier.padding(horizontal = 16.dp, vertical = 2.dp).fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp)).background(Rex.surface),
+    ) {
+        items.forEachIndexed { i, item ->
+            val source = listOfNotNull(
+                item.machineLabel.takeIf { showHost },
+                item.spaceLabel.takeIf { showSpace },
+            ).joinToString(" · ").ifEmpty { null }
+            WindowRow(
+                item.window, item.metas, live = !item.stale, closing = false,
+                showPath = showPath, extraSource = source,
+                modifier = Modifier.dimmed(item.stale).clickable { onOpen(Target(item.hostId, item.sessionId, item.window.windowId, null)) },
+            )
+            if (i < items.lastIndex) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
+        }
+    }
+}
+
+@Composable
+private fun FlatItemRowCard(
+    item: FlatHomeItem,
+    showHost: Boolean,
+    showSpace: Boolean,
+    showPath: Boolean,
+    first: Boolean,
+    last: Boolean,
+    onOpen: (Target) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(
+        topStart = if (first) 18.dp else 0.dp, topEnd = if (first) 18.dp else 0.dp,
+        bottomStart = if (last) 18.dp else 0.dp, bottomEnd = if (last) 18.dp else 0.dp,
+    )
+    val source = listOfNotNull(
+        item.machineLabel.takeIf { showHost },
+        item.spaceLabel.takeIf { showSpace },
+    ).joinToString(" · ").ifEmpty { null }
+    Column(
+        modifier.padding(start = 16.dp, end = 16.dp, bottom = if (last) 4.dp else 0.dp)
+            .fillMaxWidth().clip(shape).background(Rex.surface),
+    ) {
+        if (!first) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
+        WindowRow(
+            item.window, item.metas, live = !item.stale, closing = false,
+            showPath = showPath, extraSource = source,
+            modifier = Modifier.clickable { onOpen(Target(item.hostId, item.sessionId, item.window.windowId, null)) },
+        )
+    }
+}
+
+@Composable
+private fun QuietAgentsCard(watchOnly: Boolean, onLaunch: () -> Unit, onShowAll: () -> Unit) {
+    Column(
+        Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp)).background(Rex.surface).padding(18.dp),
+    ) {
+        Text("All quiet", color = Rex.text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (watchOnly) "No agents are working, waiting, or finished right now." else "No active terminals or agents right now.",
+            color = Rex.textDim, fontSize = 13.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onLaunch) { Text("Start new agent", color = Rex.accent) }
+            if (watchOnly) TextButton(onClick = onShowAll) { Text("Show all terminals", color = Rex.textDim) }
+        }
     }
 }

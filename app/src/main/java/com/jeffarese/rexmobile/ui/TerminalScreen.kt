@@ -186,11 +186,30 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
     val headerCollapsed by settings.terminalHeaderCollapsed.flow.collectAsState()
     var directTyping by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     var menuLinks by remember { mutableStateOf(emptyList<String>()) }
     var linksDialog by remember { mutableStateOf<List<String>?>(null) }
+    var commandsSheet by remember { mutableStateOf(false) }
+    var dismissedCommand by remember(blockId) { mutableStateOf<String?>(null) }
+    var recentlyCopiedCommand by remember { mutableStateOf<String?>(null) }
+    val terminalHaptics = rememberViewHaptics()
+    LaunchedEffect(recentlyCopiedCommand) {
+        if (recentlyCopiedCommand != null) {
+            delay(1_500L)
+            recentlyCopiedCommand = null
+        }
+    }
+    fun copyCommand(cmd: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("command", cmd))
+        terminalHaptics.confirm()
+        recentlyCopiedCommand = cmd
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            Toast.makeText(context, "Copied command", Toast.LENGTH_SHORT).show()
+        }
+    }
     var browsing by remember { mutableStateOf(false) }
     var confirmClosePane by remember { mutableStateOf(false) }
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // A new tab or split on its way, as the pill says it: one at a time, so a second tap doesn't make two.
     var opening by remember { mutableStateOf<String?>(null) }
@@ -448,6 +467,10 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
                         menu = false
                         linksDialog = menuLinks
                     })
+                    if (info.value.detectedCommands.isNotEmpty()) DropdownMenuItem(text = { Text("Copy command…") }, onClick = {
+                        menu = false
+                        commandsSheet = true
+                    })
                     fun copy(text: String) {
                         menu = false
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -497,18 +520,28 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
                 viewport.animate().alpha(if (faded) FADED_ALPHA else 1f).setDuration(FADE_MS)
             }
             val noTerminal = blockId == null && view != null
-            val overlay = when {
+            val rawOverlay = when {
                 noTerminal -> "This tab has no terminal"
                 streamState == StreamState.ENDED -> "This pane has closed"
                 streamState == StreamState.FAILED -> "Can't stream this pane"
-                // Retries go through connecting and offline in turn: the same words for both keep the pill still.
                 state.status != ConnStatus.ONLINE -> "Reconnecting to ${conn.config.label}…"
                 streamState == StreamState.RECONNECTING -> "Reconnecting…"
                 syncing -> "Loading…"
-                // Shown ahead of a long snapshot, and usable: new output follows once it is in.
                 catchingUp -> "Catching up…"
                 else -> opening
             }
+            val isTransientReconnect = !noTerminal && streamState != StreamState.ENDED && streamState != StreamState.FAILED &&
+                (state.status != ConnStatus.ONLINE || streamState == StreamState.RECONNECTING)
+            var showReconnectOverlay by remember { mutableStateOf(false) }
+            LaunchedEffect(isTransientReconnect) {
+                if (isTransientReconnect) {
+                    delay(RECONNECT_OVERLAY_DELAY_MS)
+                    showReconnectOverlay = true
+                } else {
+                    showReconnectOverlay = false
+                }
+            }
+            val overlay = if (isTransientReconnect && !showReconnectOverlay) null else rawOverlay
             StatusOverlay(
                 overlay,
                 // Only something on its way gets the dots: nothing will come of a closed pane, or a tab with no terminal.
@@ -527,28 +560,47 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
-            BottomOverlay(
-                info = info,
-                // A prompt read before the stream dropped, or before it has redrawn, may be gone.
-                live = live && !syncing,
-                blocked = status?.takeIf { it.state == "blocked" }?.let { it.msg ?: "Waiting for you" },
-                scrolledBack = { scrolledBack },
-                onJump = viewport::scrollToBottom,
-                onChoose = controls::choose,
-                onHighlight = controls::highlight,
-                onTab = controls::goToTab,
-                onOwn = controls::answerOwn,
-                modifier = Modifier.align(Alignment.BottomCenter),
-                onFyi = { note, action ->
-                    terminal?.pressFyi(note, action)
-                    viewport.scrollToBottom()
-                },
-                onReadFyi = { terminal?.readFyi() },
-                onSurvey = { survey, answer ->
-                    terminal?.answerSurvey(survey, answer)
-                    viewport.scrollToBottom()
-                },
-            )
+            val detectedCommands by remember(info) { derivedStateOf { info.value.detectedCommands } }
+            val topCommand = detectedCommands.firstOrNull()?.command
+            LaunchedEffect(topCommand) {
+                if (topCommand != null && topCommand != dismissedCommand) dismissedCommand = null
+            }
+            val showCommandPill = live && !syncing && detectedCommands.isNotEmpty() &&
+                topCommand != dismissedCommand &&
+                info.value.prompt == null && info.value.survey == null && info.value.fyi == null &&
+                commandsOverlay.content == null
+            Column(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CommandCopyPill(
+                    commands = if (showCommandPill) detectedCommands else emptyList(),
+                    recentlyCopied = recentlyCopiedCommand,
+                    onCopy = ::copyCommand,
+                    onShowAll = { commandsSheet = true },
+                    onDismiss = { dismissedCommand = topCommand },
+                )
+                BottomOverlay(
+                    info = info,
+                    live = live && !syncing,
+                    blocked = status?.takeIf { it.state == "blocked" }?.let { it.msg ?: "Waiting for you" },
+                    scrolledBack = { scrolledBack },
+                    onJump = viewport::scrollToBottom,
+                    onChoose = controls::choose,
+                    onHighlight = controls::highlight,
+                    onTab = controls::goToTab,
+                    onOwn = controls::answerOwn,
+                    onFyi = { note, action ->
+                        terminal?.pressFyi(note, action)
+                        viewport.scrollToBottom()
+                    },
+                    onReadFyi = { terminal?.readFyi() },
+                    onSurvey = { survey, answer ->
+                        terminal?.answerSurvey(survey, answer)
+                        viewport.scrollToBottom()
+                    },
+                )
+            }
             commandsOverlay.content?.let { panel ->
                 Box(Modifier.align(Alignment.BottomCenter).keepTapsOffTerminal()) { panel() }
             }
@@ -584,6 +636,14 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
     }
 
     linksDialog?.let { links -> LinksDialog(links, context, onDismiss = { linksDialog = null }) }
+    if (commandsSheet && info.value.detectedCommands.isNotEmpty()) {
+        DetectedCommandsSheet(
+            commands = info.value.detectedCommands,
+            onCopy = ::copyCommand,
+            onPaste = { cmd -> controls.paste(cmd) },
+            onDismiss = { commandsSheet = false },
+        )
+    }
     if (browsing && remoteFiles != null) FileBrowserDialog(remoteFiles, onDismiss = { browsing = false })
 
     if (confirmClosePane && blockId != null) {
@@ -694,6 +754,7 @@ internal fun stripValue(read: String?, last: String?, covered: Boolean): String?
 private const val FADED_ALPHA = 0.45f
 private const val FADE_MS = 250L
 private const val FADE_AFTER_MS = 700L
+private const val RECONNECT_OVERLAY_DELAY_MS = 1_200L
 
 /** Whether the screen on show is out of date because its host or stream is reconnecting. */
 internal fun screenFaded(host: ConnStatus, stream: StreamState?): Boolean =

@@ -21,7 +21,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.widget.Toast
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material3.Icon
@@ -129,15 +142,60 @@ fun CollapsedPrompt(prompt: ScreenPrompt, onExpand: () -> Unit, modifier: Modifi
     }
 }
 
-/** The lines the question is about, in the terminal's font: at most four, cut with an ellipsis. */
+/** Extracts the copyable command text from a prompt's context lines (e.g. skipping Claude's "Bash command" header). */
+internal fun copyablePromptContext(lines: List<String>): String {
+    val trimmed = lines.map { it.trim() }.filter { it.isNotEmpty() }
+    if (trimmed.isEmpty()) return ""
+    val first = trimmed.first()
+    val withoutHeader = if (trimmed.size > 1 && first.equals("Bash command", ignoreCase = true)) trimmed.drop(1) else trimmed
+    return withoutHeader.joinToString("\n")
+}
+
+/** The lines the question is about, in the terminal's font: at most four, with a one-tap copy button. */
 @Composable
 private fun PromptContext(lines: List<String>, modifier: Modifier = Modifier) {
-    Text(
-        lines.joinToString("\n"), color = Rex.textDim, fontFamily = Rex.mono, fontSize = 12.sp, lineHeight = 16.sp,
-        maxLines = 4, overflow = TextOverflow.Ellipsis,
-        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Rex.bg)
-            .padding(horizontal = 9.dp, vertical = 6.dp),
-    )
+    val context = LocalContext.current
+    val haptics = rememberViewHaptics()
+    var copied by remember(lines) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1_500L)
+            copied = false
+        }
+    }
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Rex.bg)
+            .padding(start = 9.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            lines.joinToString("\n"), color = Rex.textDim, fontFamily = Rex.mono, fontSize = 12.sp, lineHeight = 16.sp,
+            maxLines = 4, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(vertical = 2.dp),
+        )
+        IconButton(
+            onClick = {
+                val text = copyablePromptContext(lines)
+                if (text.isNotEmpty()) {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("command", text))
+                    haptics.confirm()
+                    copied = true
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                        Toast.makeText(context, "Copied command", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            modifier = Modifier.size(30.dp),
+        ) {
+            Icon(
+                if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
+                if (copied) "Copied" else "Copy command",
+                tint = if (copied) Rex.done else Rex.textDim,
+                modifier = Modifier.size(15.dp),
+            )
+        }
+    }
 }
 
 /**

@@ -1,0 +1,4 @@
+• Smoother connections with far fewer reconnects and a steady Home layout that no longer jumps while reconnecting.
+• New + button at the bottom to start a shell, Bash, or coding agent (Claude, Codex, OpenCode, Gemini) on any machine and folder with live folder browsing.
+• Configurable Home view (group by space, agent status only, machine, or flat list; hide space indicators).
+• One-tap Copy button whenever a terminal command is detected on screen or in a prompt card.

@@ -126,6 +126,7 @@ class AppModel(
 
     @Volatile private var foreground = false
     private var backgroundJob: Job? = null
+    private var networkChangeJob: Job? = null
     /** When the app last went to the background, on the clock that keeps counting while the phone sleeps. Set on the main thread. */
     @Volatile private var leftAt: Long? = null
     /** The connections closed while the app was away. */
@@ -505,18 +506,22 @@ class AppModel(
      * don't wait a minute for its pings. Terminals are paused then and are left to the return.
      */
     private fun onNetworkChanged(now: String) {
-        val away = !foreground
-        if (away && !settings.watchInBackground.value) return
-        val retried = if (away) emptyList() else terminals.values.filter { !it.paused && it.streamState.value != StreamState.LIVE }
-        retried.forEach { it.reconnectNow() }
-        val hosts = checkHosts { host -> terminals.values.filter { it.host === host && !it.paused } }
-        val at = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-        scope.launch {
-            val lines = hosts.map { "  " + (withTimeoutOrNull(RETURN_WATCH_MS) { it.await() } ?: "no answer") }
-            val streams = if (retried.isEmpty()) emptyList() else listOf("  ${retried.size} waiting stream(s) retried at once")
-            val header = "$at  network changed to $now" + if (away) " while away" else ""
-            val entry = (listOf(header) + lines + streams).joinToString("\n")
-            withContext(Dispatchers.IO) { returnLog.add(entry) }
+        networkChangeJob?.cancel()
+        networkChangeJob = scope.launch(Dispatchers.Main) {
+            delay(800L)
+            val away = !foreground
+            if (away && !settings.watchInBackground.value) return@launch
+            val retried = if (away) emptyList() else terminals.values.filter { !it.paused && it.streamState.value != StreamState.LIVE }
+            retried.forEach { it.reconnectNow() }
+            val hosts = checkHosts { host -> terminals.values.filter { it.host === host && !it.paused } }
+            val at = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+            scope.launch {
+                val lines = hosts.map { "  " + (withTimeoutOrNull(RETURN_WATCH_MS) { it.await() } ?: "no answer") }
+                val streams = if (retried.isEmpty()) emptyList() else listOf("  ${retried.size} waiting stream(s) retried at once")
+                val header = "$at  network changed to $now" + if (away) " while away" else ""
+                val entry = (listOf(header) + lines + streams).joinToString("\n")
+                withContext(Dispatchers.IO) { returnLog.add(entry) }
+            }
         }
     }
 

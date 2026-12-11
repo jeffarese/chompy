@@ -25,6 +25,7 @@ data class ScreenInfo(
     val fyi: FyiNote? = null,
     /** The survey Claude Code shows over its input box and any note, such as "How is Claude doing this session?", if one shows. */
     val survey: ClaudeSurvey? = null,
+    val detectedCommands: List<DetectedCommand> = emptyList(),
 )
 
 /**
@@ -385,6 +386,7 @@ object ScreenReader {
             claudeInput = box?.let { inputOf(rows, it, style) },
             fyi = fyi,
             survey = box?.let { surveyOf(rows, fyi?.screenRow ?: it.first, style) },
+            detectedCommands = CommandDetector.findCommands(lines, columns),
         )
     }
 

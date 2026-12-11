@@ -9,6 +9,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 
 /** When a terminal keeps the phone's screen from turning off. */
+/** How Home groups agents and terminals. */
+enum class HomeGrouping(val label: String, val subtitle: String) {
+    SPACES("By host & space", "Agent board on top, then hosts and spaces below"),
+    STATUS("Agent status only", "Group every active agent by status without space clutter"),
+    MACHINE("By machine", "Group agents and terminals under each machine"),
+    FLAT("Flat list", "All active sessions in one compact list"),
+}
+
 enum class KeepScreenOn(val label: String) {
     WORKING("While an agent works"),
     ALWAYS("Always"),
@@ -133,6 +141,22 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
     /** Say why when scrolling Claude in fullscreen lags. The note's "Don't show again" turns it off, and Settings back on. */
     val scrollLagNote = bool(SCROLL_LAG_NOTE, true)
 
+    val homeGrouping = Setting(
+        prefs.getString(HOME_GROUPING, null)?.let { s -> HomeGrouping.entries.firstOrNull { it.name == s } } ?: HomeGrouping.SPACES,
+    ) { prefs.edit().putString(HOME_GROUPING, it.name).apply() }
+
+    val homeShowSpaces = bool(HOME_SHOW_SPACES, true)
+    val homeShowPaths = bool(HOME_SHOW_PATHS, true)
+    val recentLaunchFolders = list(RECENT_LAUNCH_FOLDERS)
+    val lastLaunchMachineKey = string(LAST_LAUNCH_MACHINE, "")
+    val lastLaunchKind = string(LAST_LAUNCH_KIND, "shell")
+
+    fun recordLaunchFolder(folder: String) {
+        val clean = folder.trim()
+        if (clean.isEmpty()) return
+        recentLaunchFolders.value = (listOf(clean) + recentLaunchFolders.value.filterNot { it == clean }).take(MAX_RECENT_FOLDERS)
+    }
+
     /** Keep the lag note away from [blockId], forgetting the oldest beyond [MAX_LAG_NOTE_DISMISSED]. */
     fun dismissLagNote(blockId: String) {
         lagNoteDismissed.value = (lagNoteDismissed.value - blockId + blockId).takeLast(MAX_LAG_NOTE_DISMISSED)
@@ -188,6 +212,13 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
         const val WATCH_IN_BACKGROUND = "watch_in_background"
         const val LAG_NOTE_DISMISSED = "scroll_lag_note_dismissed"
         const val SCROLL_LAG_NOTE = "scroll_lag_note"
+        const val HOME_GROUPING = "home_grouping"
+        const val HOME_SHOW_SPACES = "home_show_spaces"
+        const val HOME_SHOW_PATHS = "home_show_paths"
+        const val RECENT_LAUNCH_FOLDERS = "recent_launch_folders"
+        const val LAST_LAUNCH_MACHINE = "last_launch_machine"
+        const val LAST_LAUNCH_KIND = "last_launch_kind"
+        const val MAX_RECENT_FOLDERS = 10
         /** Themes chosen that the app no longer has have been forgotten (AppModel). */
         const val LOST_THEMES_FORGOTTEN = "lost_themes_forgotten"
 

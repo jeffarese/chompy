@@ -11,6 +11,7 @@ import com.jeffarese.rexmobile.rex.ProcessResult
 import com.jeffarese.rexmobile.rex.ProgramStatus
 import com.jeffarese.rexmobile.rex.ProgramStatusList
 import com.jeffarese.rexmobile.rex.PwdResult
+import com.jeffarese.rexmobile.rex.RemoteFiles
 import com.jeffarese.rexmobile.rex.RemoteHostList
 import com.jeffarese.rexmobile.rex.RexCallException
 import com.jeffarese.rexmobile.rex.RexJson
@@ -226,7 +227,7 @@ class HostConnection(
             val started = SystemClock.elapsedRealtime()
             val heard = c.messagesReceived
             // An error is an answer too.
-            val ok = runCatching { c.call("server.version", timeoutMs = 4000) }.let { it.isSuccess || it.exceptionOrNull() is RexCallException }
+            val ok = runCatching { c.call("server.version", timeoutMs = if (force) 4000 else 6000) }.let { it.isSuccess || it.exceptionOrNull() is RexCallException }
             val result = when {
                 ok -> Liveness.ANSWERED
                 !force && c.isOpen && (c.messagesReceived != heard || c.callsPending > 0) -> Liveness.BUSY
@@ -672,6 +673,91 @@ class HostConnection(
 
     suspend fun remoteHosts(): RemoteHostList =
         RexJson.decodeFromJsonElement(call("hosts.list"))
+
+    fun launchMachines(): List<LaunchMachine> {
+        val st = _state.value
+        val folders = st.blocks.values.mapNotNull { it.pwd?.trim()?.takeIf { p -> p.isNotEmpty() } }.distinct()
+        return listOf(
+            LaunchMachine(
+                hostId = id,
+                hostLabel = config.label,
+                remoteMachine = null,
+                displayName = config.label,
+                subtitle = config.url,
+                icon = config.icon,
+                online = st.status == ConnStatus.ONLINE,
+                knownFolders = folders,
+            ),
+        )
+    }
+
+    suspend fun listFolders(remoteMachine: String? = null, path: String? = null): FolderListing? {
+        val st = _state.value
+        val sample = st.blocks.entries.firstOrNull { !it.value.exited } ?: st.blocks.entries.firstOrNull() ?: return null
+        val sid = sample.value.sessionId
+        val bid = sample.key
+        return runCatching {
+            RemoteFiles(client, config.url, sid, bid).use { rf ->
+                val listing = rf.list(path?.trim().orEmpty())
+                val dirs = listing.entries.orEmpty().filter { !it.file }.map { it.name }.sortedBy { it.lowercase() }
+                FolderListing(path = listing.path, home = listing.home, folders = dirs)
+            }
+        }.getOrNull()
+    }
+
+    suspend fun launchTerminal(request: LaunchRequest): CreatedLaunch {
+        val folder = request.folder?.trim()?.takeIf { it.isNotEmpty() }
+        val custom = request.customCommand?.trim()?.takeIf { it.isNotEmpty() }
+        val label = request.label?.trim()?.takeIf { it.isNotEmpty() }
+
+        val blockObj = buildJsonObject {
+            put("flavor", SHELL_FLAVOR)
+            if (label != null) put("label", label)
+            putJsonObject("options") {
+                if (folder != null) put("cwd", folder)
+                when (request.kind) {
+                    LaunchKind.SHELL -> Unit
+                    LaunchKind.BASH -> put("shell", "bash")
+                    LaunchKind.CUSTOM -> {
+                        if (custom != null) put("initial_input", "$custom\n")
+                    }
+                    else -> request.kind.command?.let { cmd ->
+                        putJsonArray("command") { cmd.forEach { add(JsonPrimitive(it)) } }
+                        put("interactive", true)
+                        putJsonObject("exit") { put("on_completion", false) }
+                    }
+                }
+            }
+        }
+        val layoutObj = buildJsonObject { put("block", blockObj) }
+        val existingSid = request.sessionId ?: _state.value.sessions.firstOrNull()?.sessionId
+        if (existingSid != null) {
+            val res = call("session.new_window", buildJsonObject {
+                put("session_id", existingSid)
+                put("focus", false)
+                if (label != null) put("window_label", label)
+                put("layout", layoutObj)
+            }) as? JsonObject
+            val wid = res?.str("window_id") ?: throw IllegalStateException("no window id")
+            val bid = (res["block_ids"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonPrimitive)?.content }
+            return CreatedLaunch(existingSid, wid, bid)
+        }
+        val res = call("session.create", buildJsonObject {
+            if (label != null) put("label", label)
+            putJsonArray("initial_windows") {
+                add(buildJsonObject {
+                    if (label != null) put("window_label", label)
+                    put("layout", layoutObj)
+                })
+            }
+        }) as? JsonObject
+        val sid = res?.str("session_id") ?: throw IllegalStateException("no session id")
+        val firstWin = (res["initial_windows"] as? JsonArray)?.firstOrNull() as? JsonObject
+        val wid = firstWin?.str("window_id") ?: throw IllegalStateException("no window id")
+        val bid = (firstWin["block_ids"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonPrimitive)?.content }
+        return CreatedLaunch(sid, wid, bid)
+    }
+
 
     suspend fun ownBlock(sid: String, bid: String) {
         call("session.own_block", buildJsonObject {

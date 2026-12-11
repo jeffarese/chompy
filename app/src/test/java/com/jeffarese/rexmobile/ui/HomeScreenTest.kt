@@ -128,7 +128,7 @@ class HomeScreenTest {
         val card = rule.onNodeWithText("Connect to a Rex server").getUnclippedBoundsInRoot()
         // 640dp wide in the middle of 1000dp, and the card's own 16dp margin and 20dp padding inside that.
         assertEquals(180.dp + 36.dp, card.left)
-        val bar = rule.onNodeWithContentDescription("Search").getUnclippedBoundsInRoot()
+        val bar = rule.onNodeWithContentDescription("New terminal or agent").getUnclippedBoundsInRoot()
         assertEquals(1000.dp - 180.dp - 18.dp, bar.right)
     }
 
