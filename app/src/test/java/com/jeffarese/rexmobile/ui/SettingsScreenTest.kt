@@ -236,6 +236,7 @@ class SettingsScreenTest {
             override fun choose(prompt: com.jeffarese.rexmobile.terminal.ScreenPrompt, option: com.jeffarese.rexmobile.terminal.PromptOption) = Unit
         }, StickyModifiers())
         rule.setContent { RexTheme { KeyBar(controls, directTyping = false, onPaste = {}, onToggleTyping = {}, keys = KEY_BAR_IDS - setOf("pgup", "~")) } }
+        rule.onNodeWithContentDescription("More keys").performClick()
         rule.onNodeWithText("pgup").assertDoesNotExist()
         rule.onNodeWithText("~").assertDoesNotExist()
         rule.onNodeWithText("pgdn").assertExists()

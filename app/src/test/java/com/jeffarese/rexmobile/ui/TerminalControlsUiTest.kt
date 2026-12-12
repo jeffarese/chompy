@@ -91,6 +91,7 @@ class TerminalControlsUiTest {
     @Test
     fun releasingAHeldKeyPressesNothingMore() {
         rule.setContent { RexTheme { KeyBar(controls, directTyping = false, onPaste = {}, onToggleTyping = {}) } }
+        rule.onNodeWithContentDescription("More keys").performClick()
         val backspace = "key ${KeyEvent.KEYCODE_DEL}"
         val key = rule.onNodeWithContentDescription("Backspace").performScrollTo()
         // A tap is one press.
@@ -142,10 +143,11 @@ class TerminalControlsUiTest {
     @Test
     fun stickyCtrlAppliesToTheNextKeyOnly() {
         rule.setContent { RexTheme { KeyBar(controls, directTyping = false, onPaste = {}, onToggleTyping = {}) } }
+        rule.onNodeWithContentDescription("More keys").performClick()
         rule.onNodeWithText("ctrl").performScrollTo().performClick()
         rule.onNodeWithText("/").performScrollTo().performClick()
         rule.onNodeWithText("/").performClick()
-        rule.onNodeWithContentDescription("Shift Tab").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Shift Tab").assertIsDisplayed().performClick()
         assertEquals(listOf("bytes 31", "bytes 47", "key ${KeyEvent.KEYCODE_TAB} shift"), sink.sent)
     }
 
@@ -157,7 +159,7 @@ class TerminalControlsUiTest {
         rule.onNodeWithContentDescription("Left").performClick()
         rule.onNodeWithContentDescription("Left").performClick()
         rule.onNodeWithContentDescription("Shift").performScrollTo().performClick()
-        rule.onNodeWithText("tab").performScrollTo().performClick()
+        rule.onNodeWithText("tab").performClick()
         val left = KeyEvent.KEYCODE_DPAD_LEFT
         assertEquals(listOf("key $left shift", "key $left", "key ${KeyEvent.KEYCODE_TAB} shift"), sink.sent)
         assertFalse(controls.modifiers.shift)
@@ -432,16 +434,14 @@ class TerminalControlsUiTest {
         val arrowsLeft = rule.onNodeWithContentDescription("Arrows").getUnclippedBoundsInRoot().left
         assertTrue(left("esc") < left("^C"))
         assertTrue(left("^C") < arrowsLeft)
-        assertTrue(arrowsLeft < left("⏎"))
-        val order = listOf("⏎", "tab", "⇧⇥", "⌫", "⇧", "ctrl", "alt", "/")
-        assertEquals(order, order.sortedBy { left(it).value })
-        // At phone width the Arrows toggle, Enter, Tab and Shift+Tab show without scrolling the bar.
-        val toggle = rule.onNodeWithContentDescription("Type straight into the terminal").getUnclippedBoundsInRoot().left
-        assertTrue(rule.onNodeWithText("tab").getUnclippedBoundsInRoot().right <= toggle)
-        // With Claude's strip there, its mode chip is the Shift+Tab.
+        val enter = rule.onNodeWithContentDescription("Enter").getUnclippedBoundsInRoot().left
+        assertTrue(arrowsLeft < enter && enter < left("tab"))
+        rule.onNodeWithContentDescription("More keys").performClick()
+        rule.onNodeWithContentDescription("Shift Tab").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Backspace").assertIsDisplayed()
         shiftTab = false
         rule.onNodeWithContentDescription("Shift Tab").assertDoesNotExist()
-        assertTrue(left("⌫") < left("ctrl"))
+        rule.onNodeWithText("ctrl").assertIsDisplayed()
     }
 
     @Test
@@ -498,6 +498,7 @@ class TerminalControlsUiTest {
     @Test
     fun stickyModifiersSayWhetherTheyAreOn() {
         rule.setContent { RexTheme { KeyBar(controls, directTyping = false, onPaste = {}, onToggleTyping = {}) } }
+        rule.onNodeWithContentDescription("More keys").performClick()
         val ctrl = rule.onNodeWithText("ctrl").performScrollTo()
         ctrl.assertIsOff()
         ctrl.performClick()

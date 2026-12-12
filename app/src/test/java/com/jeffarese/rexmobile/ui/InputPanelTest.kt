@@ -283,15 +283,17 @@ class InputPanelTest {
         }
         // Hidden at first, so the key bar has Shift+Tab for the mode instead.
         rule.onNodeWithText("auto").assertDoesNotExist()
-        rule.onNodeWithContentDescription("Shift Tab").assertExists()
+        rule.onNodeWithText("Mode").assertExists()
         // A command being typed still brings up its suggestions.
         rule.onNodeWithContentDescription("Message").performTextInput("/comp")
         rule.onNodeWithText("/compact").assertIsDisplayed()
 
-        rule.onNodeWithContentDescription("Show Claude's controls").performClick()
+        rule.onNodeWithContentDescription("More keys").performClick()
+        rule.onNodeWithText("Show controls").performClick()
         assertTrue(model.settings.claudeStripShown.value)
         rule.onNodeWithContentDescription("Shift Tab").assertDoesNotExist()
-        rule.onNodeWithContentDescription("Hide Claude's controls").performClick()
+        rule.onNodeWithContentDescription("More keys").performClick()
+        rule.onNodeWithText("Hide controls").performClick()
         assertFalse(model.settings.claudeStripShown.value)
     }
 

@@ -1,0 +1,96 @@
+{
+  "app": "Chompy",
+  "client": "Rex",
+  "colors": [
+    [
+      "#271230",
+      "#ffe1ec",
+      "#ffaaa2",
+      "#ff7352"
+    ],
+    [
+      "#211332",
+      "#fce4ff",
+      "#f4bdff",
+      "#ab91ff"
+    ],
+    [
+      "#321337",
+      "#fff1e0",
+      "#ffd57e",
+      "#ff828b"
+    ],
+    [
+      "#271230",
+      "#ffe6f4",
+      "#ffadd6",
+      "#fa6eaa"
+    ]
+  ],
+  "shots": [
+    {
+      "id": "board",
+      "lines": [
+        "Track your agents",
+        "across Rex sessions"
+      ],
+      "alt": "The agent board groups questions, failed tests and finished tasks by status."
+    },
+    {
+      "id": "approve",
+      "lines": [
+        "Review file changes",
+        "before you approve"
+      ],
+      "alt": "Claude asks to create SyncTest.kt. The answer card shows the proposed code and approval choices."
+    },
+    {
+      "id": "codex",
+      "lines": [
+        "Open a Codex question",
+        "with one tap"
+      ],
+      "alt": "A Codex session with an offline sync question and a Questions key beside the navigation arrows."
+    },
+    {
+      "id": "arrows",
+      "lines": [
+        "Navigate a shell",
+        "with real arrow keys"
+      ],
+      "alt": "The API logs terminal with an expanded row of arrow keys and sticky Shift, Ctrl and Alt modifiers."
+    },
+    {
+      "id": "folder",
+      "lines": [
+        "Start an agent",
+        "in the right folder"
+      ],
+      "alt": "The launcher has Codex selected for the code folder on Studio, alongside shell and other agent options."
+    },
+    {
+      "id": "keypad",
+      "lines": [
+        "Keep terminal keys",
+        "within reach"
+      ],
+      "alt": "The floating keypad groups editing, navigation, symbols and control keys over a Codex terminal."
+    },
+    {
+      "id": "switch",
+      "lines": [
+        "Jump between",
+        "live terminals"
+      ],
+      "alt": "The terminal switcher lists sessions by task, status and folder with a field for searching across hosts."
+    },
+    {
+      "id": "controls",
+      "lines": [
+        "Change Claude’s mode",
+        "and effort"
+      ],
+      "alt": "A Claude Code session shows a theme change with plan mode, effort and command controls above the keyboard."
+    }
+  ]
+}

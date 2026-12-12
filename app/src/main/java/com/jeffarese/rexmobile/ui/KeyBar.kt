@@ -4,7 +4,24 @@ import android.view.KeyEvent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.Backspace
+import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.KeyboardCapslock
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,15 +67,13 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** What a key does besides send itself: hold a modifier for the next key, paste, or expand arrows. */
-private enum class Special { SHIFT, CTRL, ALT, PASTE, ARROWS }
+private enum class Special { SHIFT, CTRL, ALT, PASTE, ARROWS, QUESTIONS, MODE }
 
 private data class BarKey(
     val label: String,
@@ -80,12 +95,9 @@ private val ARROW_UP = BarKey("↑", KeyEvent.KEYCODE_DPAD_UP, repeat = true, de
 private val ARROW_DOWN = BarKey("↓", KeyEvent.KEYCODE_DPAD_DOWN, repeat = true, description = "Down")
 private val ARROW_LEFT = BarKey("←", KeyEvent.KEYCODE_DPAD_LEFT, repeat = true, description = "Left")
 private val ARROW_RIGHT = BarKey("→", KeyEvent.KEYCODE_DPAD_RIGHT, repeat = true, description = "Right")
-private val EXPANDED_ARROWS = listOf(ARROW_LEFT, ARROW_UP, ARROW_DOWN, ARROW_RIGHT)
 
 /**
- * Every key, in the bar's own order. What stops a program comes first, as the first two stay put;
- * then the single Arrows toggle and menu/editing keys, so a phone-width bar shows them without scrolling.
- * Individual arrow keys remain available in Settings for anyone who prefers them directly on the bar.
+ * The stored order doubles as the shell layout. Keep these IDs stable across upgrades.
  */
 private val ALL_KEYS = listOf(
     BarKey("esc", KeyEvent.KEYCODE_ESCAPE, description = "Escape"),
@@ -117,10 +129,10 @@ private val ALL_KEYS = listOf(
     ARROW_RIGHT,
 )
 
-private val KEYS_BY_ID = ALL_KEYS.associateBy { it.id }
-
-/** How many of the bar's first keys stay put while the rest scroll. */
-const val PINNED_KEYS = 2
+private val KEYS_BY_ID = ALL_KEYS.associateBy { it.id } + mapOf(
+    QUESTIONS to BarKey("Questions", special = Special.QUESTIONS, description = "Open Codex questions, Alt Up"),
+    MODE to BarKey("Mode", special = Special.MODE, description = "Cycle Claude permission mode, Shift Tab"),
+)
 
 /** Every key the bar can show, in its own order, for Settings to arrange. */
 val KEY_BAR_IDS: List<String> = ALL_KEYS.map { it.id }
@@ -134,19 +146,16 @@ val DEFAULT_KEY_BAR_IDS: List<String> = KEY_BAR_IDS.filterNot { it in DEFAULT_HI
 /** What Settings shows for a key: its label, and what it is when that isn't plain. */
 fun keyBarLabel(id: String): String = KEYS_BY_ID[id]?.let { k -> k.description?.takeIf { it != k.label }?.let { "${k.label}  ·  $it" } ?: k.label } ?: id
 
-/**
- * Keys a phone keyboard lacks: [keys], in order, of [KEY_BAR_IDS]. The first [PINNED_KEYS] stay
- * put at the start; the rest scroll.
- * Without [shiftTab] the bar leaves out Shift+Tab, as when the Claude strip's mode chip sends it.
- * With [onToggleStrip], a button beside the keyboard's shows or hides Claude's strip.
- * With [onToggleArrows], tapping the single Arrows key delegates to an overlay hosted over the
- * terminal (so opening arrows never resizes a phone-sized terminal); otherwise the bar expands
- * [ArrowsBar] directly above itself.
- * Unless [enabled], as while the screen isn't known to be current, the keys are dimmed and send
- * nothing; the keyboard, strip, and arrows toggle buttons still work.
- */
+internal enum class Panel { ARROWS, MORE }
+
+class KeypadState {
+    internal var panel by mutableStateOf<Panel?>(null)
+    fun close() { panel = null }
+}
+
+/** A stable row of keys above the composer. The grid floats so opening it never resizes the PTY. */
 @Composable
-fun KeyBar(
+internal fun KeyBar(
     controls: TerminalControls,
     directTyping: Boolean,
     onPaste: () -> Unit,
@@ -156,151 +165,218 @@ fun KeyBar(
     stripShown: Boolean = false,
     onToggleStrip: (() -> Unit)? = null,
     enabled: Boolean = true,
-    arrowsOpen: Boolean = false,
-    onToggleArrows: (() -> Unit)? = null,
-    onDismissArrows: (() -> Unit)? = null,
+    profile: KeyProfile = KeyProfile.TERMINAL,
+    menuOpen: Boolean = false,
+    keypad: KeypadState = remember { KeypadState() },
+    overlay: CommandsOverlay? = null,
+    onExpand: () -> Unit = {},
 ) {
     val haptics = rememberViewHaptics()
     val mods = controls.modifiers
-    var localArrowsOpen by remember { mutableStateOf(false) }
-    val managedArrows = onToggleArrows != null
-    val isArrowsOpen = if (managedArrows) arrowsOpen else localArrowsOpen
-    LaunchedEffect(keys) { if (KEY_ARROWS !in keys) localArrowsOpen = false }
-    fun dismissArrows() {
-        if (managedArrows) onDismissArrows?.invoke() else localArrowsOpen = false
-    }
-    fun toggleArrows() {
+    BackHandler(keypad.panel != null) { keypad.close() }
+    LaunchedEffect(keys, profile) { keypad.close() }
+    fun toggle(panel: Panel) {
         haptics.keyTap()
-        if (managedArrows) onToggleArrows?.invoke() else localArrowsOpen = !localArrowsOpen
+        keypad.panel = panel.takeUnless { keypad.panel == it }
+        if (keypad.panel != null) onExpand()
     }
     fun press(k: BarKey) {
-        haptics.keyTap()
+        if (k.special != Special.ARROWS) haptics.keyTap()
         when (k.special) {
             Special.SHIFT -> mods.shift = !mods.shift
             Special.CTRL -> mods.ctrl = !mods.ctrl
             Special.ALT -> mods.alt = !mods.alt
-            Special.PASTE -> onPaste()
-            Special.ARROWS -> toggleArrows()
+            Special.PASTE -> { keypad.close(); onPaste() }
+            Special.QUESTIONS -> { keypad.close(); controls.openCodexQuestions() }
+            Special.MODE -> { keypad.close(); controls.cycleMode() }
+            Special.ARROWS -> toggle(Panel.ARROWS)
             null -> {
-                if (k.code == KeyEvent.KEYCODE_ESCAPE) dismissArrows()
+                if (k.code == KeyEvent.KEYCODE_ESCAPE || k.code == KeyEvent.KEYCODE_ENTER) keypad.close()
                 if (k.code != null) controls.key(k.code, shift = k.shift) else controls.type(k.text.orEmpty())
             }
         }
     }
     @Composable
-    fun cap(k: BarKey) {
+    fun cap(id: String, modifier: Modifier, wide: Boolean = false) = key(id) {
+        val k = KEYS_BY_ID.getValue(id)
         val active = when (k.special) {
             Special.SHIFT -> mods.shift
             Special.CTRL -> mods.ctrl
             Special.ALT -> mods.alt
-            Special.ARROWS -> isArrowsOpen
+            Special.ARROWS -> keypad.panel == Panel.ARROWS
             else -> false
         }
-        when (k.special) {
-            Special.PASTE -> KeyCap(description = k.description, enabled = enabled, onPress = { press(k) }, onRefused = haptics::reject) {
-                Icon(Icons.Outlined.ContentPaste, null, tint = Rex.text, modifier = Modifier.size(18.dp))
+        val action = k.special == Special.QUESTIONS || k.special == Special.MODE
+        KeyCap(
+            active = active, sticky = k.special in STICKY || k.special == Special.ARROWS,
+            repeat = k.repeat, description = k.description,
+            enabled = k.special == Special.ARROWS || (enabled && !(menuOpen && k.special == Special.MODE)),
+            onPress = { press(k) }, onRefused = haptics::reject, modifier = modifier, accent = action,
+        ) {
+            val tint = if (active || action) Rex.palette.readable(Rex.accent) else Rex.text
+            val icon = when (id) {
+                "paste" -> Icons.Outlined.ContentPaste
+                KEY_ARROWS -> Icons.Outlined.OpenWith
+                "⏎" -> Icons.AutoMirrored.Outlined.KeyboardReturn
+                "⌫" -> Icons.AutoMirrored.Outlined.Backspace
+                "↑" -> Icons.Outlined.ArrowUpward
+                "↓" -> Icons.Outlined.ArrowDownward
+                "←" -> Icons.AutoMirrored.Outlined.ArrowBack
+                "→" -> Icons.AutoMirrored.Outlined.ArrowForward
+                "⇧" -> Icons.Outlined.KeyboardCapslock
+                else -> null
             }
-            Special.ARROWS -> KeyCap(
-                active = isArrowsOpen,
-                sticky = true,
-                description = k.description,
-                enabled = true,
-                onPress = { toggleArrows() },
-            ) {
-                Icon(
-                    Icons.Outlined.OpenWith,
-                    null,
-                    tint = if (isArrowsOpen) Rex.accent else Rex.text,
-                    modifier = Modifier.size(18.dp),
+            if (icon != null) Icon(icon, null, tint = tint, modifier = Modifier.size(19.dp))
+            else {
+                val label = if (id == QUESTIONS && !wide) "Alt↑" else k.label
+                // Keep a full chord visible when system fonts are enlarged.
+                val size = minOf(13f, (if (label.length >= 4 && !action) 15f else 17f) / LocalDensity.current.fontScale)
+                Text(
+                    label, color = tint, fontFamily = if (action) null else Rex.mono,
+                    fontWeight = if (action) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = size.sp, maxLines = 1, softWrap = false,
                 )
             }
-            else -> KeyCap(
-                k.label, active = active, sticky = k.special in STICKY, repeat = k.repeat, description = k.description, enabled = enabled,
-                onRefused = haptics::reject,
-            ) { press(k) }
         }
     }
-    val shown = keys.mapNotNull { KEYS_BY_ID[it] }.filter { shiftTab || it != SHIFT_TAB }
-    val pinned = shown.take(PINNED_KEYS)
-    val rest = shown.drop(PINNED_KEYS)
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (!managedArrows && localArrowsOpen) {
-            ArrowsBar(controls, enabled = enabled)
+
+    @Composable
+    fun keyboard() {
+        IconButton(onClick = { keypad.close(); onToggleTyping() }) {
+            Icon(
+                if (directTyping) Icons.Outlined.KeyboardHide else Icons.Outlined.Keyboard,
+                if (directTyping) "Use the message box" else "Type straight into the terminal",
+                tint = if (directTyping) Rex.accent else Rex.textDim,
+            )
         }
-        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (pinned.isNotEmpty()) {
-                Row(Modifier.padding(start = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    pinned.forEach { cap(it) }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 344.dp
+        val fontScale = LocalDensity.current.fontScale
+        val room = maxWidth - if (compact) 56.dp else 104.dp
+        // Reserve enough room for Questions before adding less frequent keys.
+        val reserve = if (profile == KeyProfile.CODEX && room >= 288.dp) 40.dp else 0.dp
+        val slots = ((room - reserve).value / 48).toInt().coerceIn(3, 10)
+        val layout = remember(profile, keys, shiftTab, slots) { keyLayout(profile, keys, shiftTab, slots) }
+        val hasMore = layout.extra.isNotEmpty() || onToggleStrip != null || compact
+        val panel: (@Composable () -> Unit)? = when {
+            keypad.panel == Panel.ARROWS -> ({
+                val arrows = listOf("←", "↑", "↓", "→")
+                val held = listOf("⇧", "ctrl", "alt").filter { it in layout.extra }
+                FloatingKeys { columns ->
+                    val split = held.size + arrows.size > columns
+                    if (split && held.isNotEmpty()) KeyRow(held) { id, m -> cap(id, m) }
+                    KeyRow(if (split) arrows else held + arrows) { id, m -> cap(id, m) }
                 }
-                if (rest.isNotEmpty()) Box(Modifier.padding(horizontal = 7.dp).width(1.dp).height(22.dp).background(Rex.divider))
-            }
+            })
+            keypad.panel == Panel.MORE && hasMore -> ({
+                ExtraKeys(
+                    profile, stripShown,
+                    onToggleStrip = onToggleStrip?.let { toggle -> { keypad.close(); toggle() } },
+                    ids = layout.extra, grouped = keys == DEFAULT_KEY_BAR_IDS,
+                    keyboard = if (compact) ({ keyboard() }) else null,
+                ) { id, m -> cap(id, m) }
+            })
+            else -> null
+        }
+        if (overlay != null) {
+            SideEffect { overlay.keypad = panel }
+            DisposableEffect(overlay) { onDispose { overlay.keypad = null } }
+        }
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (overlay == null) panel?.invoke()
             Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = if (pinned.isEmpty()) 8.dp else 0.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                rest.forEach { cap(it) }
-                Spacer(Modifier.width(4.dp))
-            }
-            if (onToggleStrip != null) {
-                IconButton(onClick = onToggleStrip) {
-                    Icon(
-                        Icons.Outlined.Tune,
-                        if (stripShown) "Hide Claude's controls" else "Show Claude's controls",
-                        tint = if (stripShown) Rex.accent else Rex.text,
-                    )
+                val spare = room - 48.dp * layout.front.size
+                val wide = QUESTIONS in layout.front && spare >= (78 * fontScale - 42).dp
+                layout.front.forEach { id ->
+                    val width = when {
+                        id == QUESTIONS && wide -> Modifier.width((78 * fontScale + 6).dp)
+                        id == MODE && spare >= 12.dp -> Modifier.width(60.dp)
+                        else -> Modifier.weight(1f)
+                    }
+                    cap(id, width.padding(horizontal = 3.dp), wide)
                 }
-            }
-            IconButton(onClick = onToggleTyping) {
-                Icon(
-                    if (directTyping) Icons.Outlined.KeyboardHide else Icons.Outlined.Keyboard,
-                    if (directTyping) "Use the message box" else "Type straight into the terminal",
-                    tint = if (directTyping) Rex.accent else Rex.text,
-                )
+                if (layout.front.isEmpty()) Spacer(Modifier.weight(1f))
+                if (hasMore) {
+                    KeyCap(
+                        active = keypad.panel == Panel.MORE, sticky = true, description = "More keys",
+                        onPress = { toggle(Panel.MORE) }, modifier = Modifier.width(48.dp).padding(horizontal = 3.dp),
+                    ) {
+                        Icon(
+                            if (keypad.panel == Panel.MORE) Icons.Outlined.ExpandMore else Icons.Outlined.GridView,
+                            null, tint = if (keypad.panel == Panel.MORE || mods.armed) Rex.accent else Rex.textDim,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                if (!compact) keyboard()
             }
         }
     }
 }
 
-/**
- * The four directional arrow keys expanded in a single floating row above the key bar.
- * Supports hold-to-repeat and sticky modifiers (Shift, Ctrl, Alt) from the bar below.
- */
 @Composable
-fun ArrowsBar(
-    controls: TerminalControls,
-    enabled: Boolean = true,
-    modifier: Modifier = Modifier,
+private fun ExtraKeys(
+    profile: KeyProfile,
+    stripShown: Boolean,
+    onToggleStrip: (() -> Unit)?,
+    ids: List<String>,
+    grouped: Boolean,
+    keyboard: (@Composable () -> Unit)?,
+    cap: @Composable (String, Modifier) -> Unit,
 ) {
-    val haptics = rememberViewHaptics()
-    val shape = RoundedCornerShape(14.dp)
-    Row(
-        modifier
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .fillMaxWidth()
-            .widthIn(max = 360.dp)
-            .shadow(10.dp, shape)
-            .clip(shape)
-            .background(Rex.surface)
-            .border(0.5.dp, Rex.divider, shape)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        EXPANDED_ARROWS.forEach { k ->
-            KeyCap(
-                label = k.label,
-                repeat = true,
-                description = k.description,
-                enabled = enabled,
-                onRefused = haptics::reject,
-                modifier = Modifier.weight(1f),
-                height = 42.dp,
-                fontSize = 16.sp,
-            ) {
-                haptics.keyTap()
-                controls.key(k.code!!)
+    FloatingKeys { columns ->
+        Row(
+            Modifier.fillMaxWidth().height(48.dp).padding(start = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val title = when (profile) {
+                KeyProfile.CODEX -> "Codex"
+                KeyProfile.CLAUDE -> "Claude"
+                KeyProfile.AGENT -> "Agent keys"
+                KeyProfile.TERMINAL -> "Terminal keys"
             }
+            ProgramIcon(title.lowercase(), size = 22.dp)
+            Text(title, color = Rex.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Spacer(Modifier.weight(1f))
+            if (profile == KeyProfile.CODEX && keyboard == null) {
+                Text("Questions   Alt + ↑", color = Rex.textDim, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(end = 8.dp))
+            }
+            if (onToggleStrip != null) TextButton(onClick = onToggleStrip) {
+                Icon(Icons.Outlined.Tune, null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (stripShown) "Hide controls" else "Show controls", fontSize = 12.sp, maxLines = 1)
+            }
+            keyboard?.invoke()
         }
+        keyRows(ids, grouped, columns).forEach { row -> KeyRow(row, cap) }
+    }
+}
+
+@Composable
+private fun FloatingKeys(content: @Composable (Int) -> Unit) {
+    val shape = RoundedCornerShape(18.dp)
+    BoxWithConstraints(
+        Modifier.padding(horizontal = 6.dp, vertical = 4.dp).widthIn(max = 600.dp).fillMaxWidth()
+            .shadow(10.dp, shape).clip(shape).background(Rex.surface)
+            .border(1.dp, Rex.divider, shape).padding(horizontal = 6.dp),
+    ) {
+        val cols = (maxWidth.value / (48 * LocalDensity.current.fontScale.coerceIn(1f, 1.4f))).toInt().coerceIn(3, 8)
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(vertical = 4.dp)) {
+            content(cols)
+        }
+    }
+}
+
+@Composable
+private fun KeyRow(ids: List<String>, cap: @Composable (String, Modifier) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+        ids.forEach { cap(it, Modifier.weight(1f).padding(horizontal = 3.dp)) }
     }
 }
 
@@ -309,23 +385,7 @@ private val STICKY = setOf(Special.SHIFT, Special.CTRL, Special.ALT)
 
 @Composable
 private fun KeyCap(
-    label: String,
-    active: Boolean = false,
-    sticky: Boolean = false,
-    repeat: Boolean = false,
-    description: String? = null,
-    enabled: Boolean = true,
-    onRefused: () -> Unit = {},
     modifier: Modifier = Modifier,
-    height: Dp = 38.dp,
-    fontSize: TextUnit = 13.sp,
-    onPress: () -> Unit,
-) = KeyCap(active, sticky, repeat, description, enabled, onPress, onRefused, modifier, height) {
-    Text(label, color = if (active) Rex.accent else Rex.text, fontFamily = Rex.mono, fontSize = fontSize)
-}
-
-@Composable
-private fun KeyCap(
     active: Boolean = false,
     sticky: Boolean = false,
     repeat: Boolean = false,
@@ -333,8 +393,7 @@ private fun KeyCap(
     enabled: Boolean = true,
     onPress: () -> Unit,
     onRefused: () -> Unit = {},
-    modifier: Modifier = Modifier,
-    height: Dp = 38.dp,
+    accent: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     var pressed by remember { mutableStateOf(false) }
@@ -386,10 +445,10 @@ private fun KeyCap(
     // Drawn to fit the bar, and taking touches over the bar's height and the gaps beside it.
     Box(
         modifier.reaching(touch)
-            .height(height).widthIn(min = 42.dp).alpha(if (enabled) 1f else 0.4f).clip(RoundedCornerShape(9.dp))
-            .background(if (active || pressed) Rex.keyActive else Rex.keyBg)
+            .height(40.dp).alpha(if (enabled) 1f else 0.4f).clip(RoundedCornerShape(9.dp))
+            .background(if (active || pressed) Rex.keyActive else if (accent) Rex.accentSoft else Rex.keyBg)
             .border(0.5.dp, if (active) Rex.accent else Color.Transparent, RoundedCornerShape(9.dp))
-            .padding(horizontal = 11.dp),
+            .padding(horizontal = 2.dp),
         contentAlignment = Alignment.Center,
     ) { content() }
 }

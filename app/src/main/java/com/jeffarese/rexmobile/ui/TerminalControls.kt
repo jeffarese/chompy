@@ -63,6 +63,12 @@ class TerminalControls(private val sink: TerminalSink, val modifiers: StickyModi
         modifiers.clear()
     }
 
+    /** A named action is an exact chord. An armed modifier must not change its meaning. */
+    fun openCodexQuestions() {
+        sink.key(KeyEvent.KEYCODE_DPAD_UP, alt = true)
+        modifiers.clear()
+    }
+
     /** Type [text], such as a key bar symbol or a character from the message box, as a control or meta key if one is armed. */
     fun type(text: String) {
         if (text.isEmpty()) return
@@ -84,7 +90,10 @@ class TerminalControls(private val sink: TerminalSink, val modifiers: StickyModi
     fun interrupt() = sink.key(KeyEvent.KEYCODE_ESCAPE)
 
     /** Shift+Tab, which moves Claude Code to its next permission mode. */
-    fun cycleMode() = sink.key(KeyEvent.KEYCODE_TAB, shift = true)
+    fun cycleMode() {
+        sink.key(KeyEvent.KEYCODE_TAB, shift = true)
+        modifiers.clear()
+    }
 
     fun choose(prompt: ScreenPrompt, option: PromptOption) = sink.choose(prompt, option)
 

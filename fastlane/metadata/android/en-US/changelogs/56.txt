@@ -1,0 +1,7 @@
+The terminal key bar now adapts to your session.
+
+• Open pending Codex questions with one tap on Questions (Alt+↑).
+• Cycle Claude Code modes and access effort and command controls.
+• Use arrows, modifiers, paste and editing keys from a floating keypad without resizing your terminal.
+
+Customize the key order or switch off agent shortcuts in Settings.

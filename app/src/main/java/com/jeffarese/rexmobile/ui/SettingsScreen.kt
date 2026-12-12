@@ -162,7 +162,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onHosts: () -> Unit, onS
             val order by settings.keyOrder.flow.collectAsState()
             ArrangePage(
                 "Key bar keys",
-                "The first $PINNED_KEYS stay put at the start of the bar; the rest scroll.",
+                "Your first two keys stay in front when you customize the order. The grid holds the rest. Turn off agent shortcuts to use your exact order everywhere.",
                 shown = remember(hidden, order) { settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS) },
                 all = KEY_BAR_IDS, label = ::keyBarLabel, mono = true,
                 onChange = { settings.showKeys(it, KEY_BAR_IDS) },
@@ -200,6 +200,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onHosts: () -> Unit, onS
     val commandPill by settings.commandCopyPill.flow.collectAsState()
     val hiddenKeys by settings.hiddenKeys.flow.collectAsState()
     val keyOrder by settings.keyOrder.flow.collectAsState()
+    val agentKeys by settings.agentKeys.flow.collectAsState()
     val stripItems by settings.stripItems.flow.collectAsState()
     val muted by settings.mutedAlerts.flow.collectAsState()
     val vibrate by settings.alertVibrate.flow.collectAsState()
@@ -314,7 +315,13 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onHosts: () -> Unit, onS
             item {
                 Card {
                     val keys = remember(hiddenKeys, keyOrder) { settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS) }
-                    SettingRow("Keys", "${keys.size} of ${KEY_BAR_IDS.size}, in your order: ${keys.take(8).joinToString(" ")}…", onClick = { page = Page.KEYS }) {
+                    SwitchRow(
+                        "Agent shortcuts",
+                        "Show Questions for Codex, Mode for Claude and navigation keys for agents.",
+                        agentKeys,
+                    ) { settings.agentKeys.value = it }
+                    Divider()
+                    SettingRow("Keys", "${keys.size} of ${KEY_BAR_IDS.size} enabled", onClick = { page = Page.KEYS }) {
                         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = Rex.textDim)
                     }
                     Divider()

@@ -96,6 +96,8 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
     /** The key bar's keys in the order the user put them; keys missing from it go after, in the bar's own order. */
     val keyOrder = list(KEY_ORDER)
 
+    val agentKeys = bool("agent_keys", true)
+
     /** What Claude's strip shows, in order, or null for its defaults. Shown rather than hidden: most commands start off it. */
     val stripItems = Setting(prefs.getString(STRIP_ITEMS, null)?.split('\n')?.filter { it.isNotEmpty() }) {
         if (it == null) prefs.edit().remove(STRIP_ITEMS).apply() else prefs.edit().putString(STRIP_ITEMS, it.joinToString("\n")).apply()

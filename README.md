@@ -97,11 +97,20 @@ rather than guessing from the screen:
   way the terminal reads it. Before pressing one, the app reads the screen again, and presses
   nothing if the question, the command or the options have changed.
 
+## Terminal shortcuts
+
+Tap **Questions** in Codex to send Alt+Up. On compact screens the key reads **Alt↑**.
+Use the arrows to highlight an answer and Enter to choose it. In Claude Code, **Mode** sends Shift+Tab.
+Open the grid for sticky modifiers, cursor movement and paste. In a Claude pane, the grid also opens **Show controls** for mode, effort and slash commands.
+You can change the key order or disable **Agent shortcuts** in Settings.
+
 <p align="center">
-  <img src="docs/media/board.png" width="250" alt="The board: under Needs you, Claude asking which queue to use and Claude asking to run the tests, each card with its answers; below them a failed test run with its subtasks, a finished Terraform plan and agents working.">
-  <img src="docs/media/answer.png" width="250" alt="The terminal opened on the Claude that wants permission, with its menu as a card: Yes, Yes and don't ask again, or No.">
-  <img src="docs/media/note.png" width="250" alt="Once the tests pass, Claude leaves a note, shown as a card: what happened, why, and what to do.">
+  <a href="docs/play/gallery/board.png"><img width="31%" src="fastlane/metadata/android/en-US/images/phoneScreenshots/1_board.png" alt="The agent board groups questions, failed tests and finished tasks by status."></a>
+  <a href="docs/play/gallery/approve.png"><img width="31%" src="fastlane/metadata/android/en-US/images/phoneScreenshots/2_approve.png" alt="Claude asks to create SyncTest.kt. The answer card shows the proposed code and approval choices."></a>
+  <a href="docs/play/gallery/codex.png"><img width="31%" src="fastlane/metadata/android/en-US/images/phoneScreenshots/3_codex.png" alt="A Codex session with an offline sync question and a Questions key beside the navigation arrows."></a>
 </p>
+
+[See all eight screens and full-size captures](docs/play/gallery/README.md)
 
 ## The terminal is the server's terminal
 

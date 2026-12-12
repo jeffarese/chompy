@@ -1,12 +1,4 @@
-"""Chompy's Play graphics: the 512 px icon, the 1024x500 feature graphic, the six phone screenshots and a
-1920x1080 promo-video backdrop; and the feature graphic again at 1280x640, as GitHub's social preview.
-
-    python3 docs/play/store-art.py      # from the repository's root; needs Pillow
-
-The icon, feature graphic and screenshots go in fastlane/metadata/android/en-US/images, the backdrop in
-build/demo for the promo video (docs/demo/README.md). The screenshots frame the raw 1080x1920 captures in
-docs/play/shots, under a headline each, so a new recording only needs this run again.
-"""
+"""Build the feature graphic and legacy previews. See screenshots.cjs for current Play screenshots."""
 import math
 import os
 import random
@@ -14,7 +6,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 repo = os.getcwd()
 out_listing, out_build = f"{repo}/fastlane/metadata/android/en-US/images", f"{repo}/build/demo"
-shots_in, shots_out = f"{repo}/docs/play/shots", f"{out_listing}/phoneScreenshots"
+shots_in, shots_out = f"{repo}/docs/play/shots", f"{repo}/build/legacy-screenshots"
 os.makedirs(out_build, exist_ok=True)
 os.makedirs(shots_out, exist_ok=True)
 PLUM = (0x17, 0x12, 0x1F, 255)

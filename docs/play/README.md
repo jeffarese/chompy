@@ -80,24 +80,13 @@ with `fastlane supply`:
 | What's new (500) | `changelogs/<versionCode>.txt`, or `default.txt` |
 | Video | A YouTube link to the promo video ([how it's made](../demo/README.md#for-google-play)) |
 
-[`store-art.py`](store-art.py) makes the icon from the art in `art/`; the feature graphic from it and the
-board in `shots/feature_board.png`, again at 1280×640 as GitHub's social preview (`docs/media/social-preview.png`,
-uploaded by hand in the repository's Settings › Social preview); and the screenshots from the raw captures in
-[`shots/`](shots), each in a phone under a headline:
+The [gallery](gallery/README.md) contains eight 1080 × 1920 Android captures with synthetic data.
+[gallery.json](gallery.json) defines the order, headlines, colours and alt text. To update the Play set, replace
+the matching captures, then run `node docs/play/screenshots.cjs` from the repository root with Chrome and
+`playwright-core` installed. The renderer works offline and checks the source dimensions, headline widths,
+alt text length and RGB output. Keep the eight numbered files in the same order in the en-US phone listing.
 
-| Screenshot | Headline |
-|---|---|
-| `1_board` | Every agent, on one board |
-| `2_notification` | Answer from the notification |
-| `3_permission` | Approve without the laptop |
-| `4_note` | Read what Claude flags |
-| `5_claude_controls` | Claude's controls at hand |
-| `6_themes` | Themes for day and night |
-
-The words are in `SHOTS` at the top of the script. Play takes a headline only if it covers no more than
-a fifth of the image, and no ranking, price or call to action ("#1", "Best", "Download now"). After a new
-recording, put the captures in `shots/` under the same names, check the boxes of the parts each one
-lifts out of the phone, and run it again. Elsewhere in the listing:
+[`store-art.py`](store-art.py) still builds the icon, feature graphic, promo backdrop and social preview.
 
 - **Category:** Tools. **Tags:** developer tools, productivity.
 - **Contact email:** jeffarese@gmail.com. **Website:** https://github.com/jeffarese/chompy

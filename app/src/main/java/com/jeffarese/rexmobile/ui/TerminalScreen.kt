@@ -288,7 +288,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
     }
     LaunchedEffect(blockId, state.blocks[blockId]?.unseen) { blockId?.let { conn.markSeen(it) } }
 
-    val modifiers = remember { StickyModifiers() }
+    val modifiers = remember(terminal) { StickyModifiers() }
     viewport.onModifiersConsumed = { modifiers.clear() }
     viewport.onTap = { if (directTyping) viewport.showKeyboard() }
     // Esc from a hardware keyboard goes to the server as a key, encoded for the program's keyboard mode.
@@ -352,7 +352,9 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
     val paneTitle = win?.let { windowTitle(it, meta) } ?: "Terminal"
     val paneSource = (conn.config.label) + " · " + paneTitle
     val status = meta?.status
-    val isClaude = programOf(meta).startsWith("claude") || claudeFooter || footerSeen
+    val program = programOf(meta)
+    val isCodex = program == "codex" || program == "codex-cli"
+    val isClaude = !isCodex && (program.startsWith("claude") || claudeFooter || footerSeen)
     // Only while connected is the status and screen read current: a dropped connection leaves them as they were.
     val live = state.status == ConnStatus.ONLINE && streamState == StreamState.LIVE
     val working = agentWorking(live, status?.state, interruptible)
@@ -397,7 +399,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
         !live || syncing -> "Waiting for the connection…"
         else -> null
     }
-    val agentPane = programOf(meta).startsWith("claude") || meta?.statuses?.isNotEmpty() == true
+    val agentPane = isCodex || isClaude || meta?.statuses?.isNotEmpty() == true
 
     Column(
         // Any touch on the screen counts, the terminal's included: seen on its way down, and left for what it lands on.
@@ -642,6 +644,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
             controls = controls,
             info = info,
             isClaude = isClaude,
+            isCodex = isCodex,
             working = working,
             directTyping = directTyping,
             hint = when {
@@ -848,7 +851,9 @@ private fun agentState(status: ProgramStatus?): Pair<String, Color>? = when (sta
  * keeps its size, rather than in the panel, which would push the terminal up and resize it.
  */
 internal class CommandsOverlay {
-    var content by mutableStateOf<(@Composable () -> Unit)?>(null)
+    var commands by mutableStateOf<(@Composable () -> Unit)?>(null)
+    var keypad by mutableStateOf<(@Composable () -> Unit)?>(null)
+    val content get() = keypad ?: commands
 }
 
 /**
@@ -884,6 +889,7 @@ internal fun InputPanel(
     onTyped: () -> Unit = {},
     directTyped: SharedFlow<Unit>? = null,
     attachments: Attachments? = null,
+    isCodex: Boolean = false,
 ) = key(pane) {
     // Recreate the editor as well as the saved draft. A focused input field can otherwise
     // retain text or deliver a pending edit to the newly selected pane.
@@ -891,11 +897,11 @@ internal fun InputPanel(
         val saved = pane?.let { model.drafts[it] }.orEmpty()
         mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
     }
-    var arrowsOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(directTyped) { directTyped?.collect { arrowsOpen = false } }
+    val keypad = remember(isClaude, isCodex, shell) { KeypadState() }
+    LaunchedEffect(directTyped, keypad) { directTyped?.collect { keypad.close() } }
     fun updateDraft(v: TextFieldValue) {
         if (v.text != draft.text) {
-            arrowsOpen = false
+            keypad.close()
             onTyped()
         }
         draft = v
@@ -947,7 +953,6 @@ internal fun InputPanel(
     // A command being typed brings its suggestions up even while the strip is hidden.
     val commandsShown = allCommands && isClaude && !directTyping && (stripShown || suggestions != null)
     BackHandler(commandsShown) { allCommands = false }
-    BackHandler(arrowsOpen) { arrowsOpen = false }
     val sendEnabled = !menuOpen && ready
     fun command(text: String) {
         if (text in CONFIRMED_COMMANDS) confirming = text to false else send(text)
@@ -962,25 +967,21 @@ internal fun InputPanel(
         {
             val next = !allCommands
             allCommands = next
-            if (next) arrowsOpen = false
+            if (next) keypad.close()
         }
     }
     // With the strip hidden, suggestions show over the terminal: a row turning up in this panel would
     // shrink a terminal sized to the phone, and make the program redraw for every "/" typed.
     val suggestionsOver = suggestions != null && !stripShown && overlay != null
-    val arrowsOver = arrowsOpen && overlay != null
 
     if (overlay != null) {
-        val panel: (@Composable () -> Unit)? = if (!commandsShown && !suggestionsOver && !arrowsOver) null else {
+        val panel: (@Composable () -> Unit)? = if (!commandsShown && !suggestionsOver) null else {
             {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     if (commandsShown) CommandPanel(suggestions ?: ALL_COMMANDS, sendEnabled = sendEnabled, onPick = { s ->
                         allCommands = false
                         pick(s)
                     })
-                    if (arrowsOver) {
-                        ArrowsBar(controls, enabled = ready)
-                    }
                     if (suggestionsOver && suggestions != null) {
                         Column(Modifier.fillMaxWidth().background(Rex.surface)) {
                             HorizontalDivider(thickness = 0.5.dp, color = Rex.divider)
@@ -990,8 +991,8 @@ internal fun InputPanel(
                 }
             }
         }
-        SideEffect { overlay.content = panel }
-        DisposableEffect(overlay) { onDispose { overlay.content = null } }
+        SideEffect { overlay.commands = panel }
+        DisposableEffect(overlay) { onDispose { overlay.commands = null } }
     }
 
     Column(Modifier.fillMaxWidth().background(Rex.surface).imePadding().navigationBarsPadding()) {
@@ -1018,24 +1019,24 @@ internal fun InputPanel(
         val hiddenKeys by model.settings.hiddenKeys.flow.collectAsState()
         val keyOrder by model.settings.keyOrder.flow.collectAsState()
         val keys = remember(hiddenKeys, keyOrder) { model.settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS) }
-        LaunchedEffect(keys) { if (KEY_ARROWS !in keys) arrowsOpen = false }
-        if (arrowsOpen && overlay == null) {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                ArrowsBar(controls, enabled = ready)
-            }
-        }
+        val adaptive by model.settings.agentKeys.flow.collectAsState()
         KeyBar(
-            controls, directTyping, onPaste, onToggleTyping, shiftTab = !(isClaude && stripShown && STRIP_MODE in strip), keys = keys,
+            controls, directTyping, onPaste, onToggleTyping,
+            profile = when {
+                !adaptive || shell -> KeyProfile.TERMINAL
+                isCodex -> KeyProfile.CODEX
+                isClaude -> KeyProfile.CLAUDE
+                else -> KeyProfile.AGENT
+            },
+            shiftTab = !(isClaude && stripShown && suggestions == null && STRIP_MODE in strip),
+            keys = keys,
             stripShown = stripShown,
             onToggleStrip = if (isClaude) ({ model.settings.claudeStripShown.value = !stripShown }) else null,
             enabled = ready,
-            arrowsOpen = arrowsOpen,
-            onToggleArrows = {
-                val next = !arrowsOpen
-                arrowsOpen = next
-                if (next) allCommands = false
-            },
-            onDismissArrows = { arrowsOpen = false },
+            menuOpen = menuOpen,
+            keypad = keypad,
+            overlay = overlay,
+            onExpand = { allCommands = false },
         )
         if (attachments != null) UploadStatusRow(attachments)
         if (!directTyping) {
