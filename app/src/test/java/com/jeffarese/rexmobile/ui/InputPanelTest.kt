@@ -6,29 +6,31 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.unit.height
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.height
 import androidx.test.core.app.ApplicationProvider
 import com.jeffarese.rexmobile.RexMobileApp
+import com.jeffarese.rexmobile.model.PaneId
 import com.jeffarese.rexmobile.terminal.PromptOption
 import com.jeffarese.rexmobile.terminal.ScreenInfo
 import com.jeffarese.rexmobile.terminal.ScreenPrompt
+import androidx.compose.ui.test.hasSetTextAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -77,7 +79,7 @@ class InputPanelTest {
         rule.setContent {
             RexTheme {
                 InputPanel(
-                    blockId = "b1", model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
+                    pane = PaneId("host", "b1"), model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
                     isClaude = true, working = false, directTyping = false, hint = "Message Claude…",
                     onPaste = {}, onToggleTyping = {},
                 )
@@ -97,7 +99,7 @@ class InputPanelTest {
         rule.onNodeWithContentDescription("Send").assertIsNotEnabled().performClick()
         // Nothing reached the terminal, and no effort was recorded as set.
         assertEquals(emptyList<String>(), sent)
-        assertEquals("high", model.efforts["b1"])
+        assertEquals("high", model.efforts[PaneId("host", "b1")])
 
         // Once the prompt is answered, everything works again and the message is still there.
         info.value = ScreenInfo(claudeMode = "auto mode")
@@ -105,7 +107,7 @@ class InputPanelTest {
         assertEquals(listOf("paste use a temp dir", "key ${KeyEvent.KEYCODE_ENTER}"), sent)
         rule.onNodeWithText("high").assertIsEnabled().performClick()
         rule.onNodeWithText("low").performClick()
-        assertEquals("low", model.efforts["b1"])
+        assertEquals("low", model.efforts[PaneId("host", "b1")])
         rule.onNodeWithText("auto").performClick()
         assertEquals("key ${KeyEvent.KEYCODE_TAB} shift", sent.last())
     }
@@ -118,7 +120,7 @@ class InputPanelTest {
         rule.setContent {
             RexTheme {
                 InputPanel(
-                    blockId = "b2", model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
+                    pane = PaneId("host", "b2"), model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
                     isClaude = true, working = false, directTyping = false, hint = "Message Claude…",
                     onPaste = {}, onToggleTyping = {},
                 )
@@ -127,7 +129,7 @@ class InputPanelTest {
         rule.onNodeWithContentDescription("Message").performTextInput("/effort h")
         rule.onNodeWithText("high").assertIsNotEnabled().performClick()
         assertEquals(emptyList<String>(), sent)
-        assertEquals(null, model.efforts["b2"])
+        assertEquals(null, model.efforts[PaneId("host", "b2")])
     }
 
     @Test
@@ -145,7 +147,7 @@ class InputPanelTest {
                         overlay.content?.let { panel -> Box(Modifier.align(Alignment.BottomCenter).keepTapsOffTerminal()) { panel() } }
                     }
                     InputPanel(
-                        blockId = "b3", model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
+                        pane = PaneId("host", "b3"), model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
                         isClaude = true, working = false, directTyping = false, hint = "Message Claude…",
                         onPaste = {}, onToggleTyping = {}, overlay = overlay,
                     )
@@ -181,7 +183,7 @@ class InputPanelTest {
         rule.setContent {
             RexTheme {
                 InputPanel(
-                    blockId = "b5", model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
+                    pane = PaneId("host", "b5"), model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
                     isClaude = false, working = false, directTyping = false, hint = "Run a command…",
                     onPaste = {}, onToggleTyping = {}, waiting = waiting,
                 )
@@ -216,7 +218,7 @@ class InputPanelTest {
                         overlay.content?.let { panel -> Box(Modifier.align(Alignment.BottomCenter)) { panel() } }
                     }
                     InputPanel(
-                        blockId = "b6", model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
+                        pane = PaneId("host", "b6"), model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
                         isClaude = true, working = false, directTyping = false, hint = "Message Claude…",
                         onPaste = {}, onToggleTyping = {}, overlay = overlay,
                     )
@@ -251,7 +253,7 @@ class InputPanelTest {
                         overlay.content?.let { panel -> Box(Modifier.align(Alignment.BottomCenter)) { panel() } }
                     }
                     InputPanel(
-                        blockId = "b7", model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
+                        pane = PaneId("host", "b7"), model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
                         isClaude = true, working = false, directTyping = false, hint = "Message Claude…",
                         onPaste = {}, onToggleTyping = {}, overlay = overlay,
                     )
@@ -273,7 +275,7 @@ class InputPanelTest {
         rule.setContent {
             RexTheme {
                 InputPanel(
-                    blockId = "b4", model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
+                    pane = PaneId("host", "b4"), model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
                     isClaude = true, working = false, directTyping = false, hint = "Message Claude…",
                     onPaste = {}, onToggleTyping = {},
                 )
@@ -291,5 +293,31 @@ class InputPanelTest {
         rule.onNodeWithContentDescription("Shift Tab").assertDoesNotExist()
         rule.onNodeWithContentDescription("Hide Claude's controls").performClick()
         assertFalse(model.settings.claudeStripShown.value)
+    }
+
+    @Test
+    fun panesWithTheSameNumberOnTwoHostsHaveIndependentDrafts() {
+        val model = ApplicationProvider.getApplicationContext<RexMobileApp>().model
+        val studio = PaneId("studio", "t1")
+        val laptop = PaneId("laptop", "t1")
+        var active by mutableStateOf(studio)
+        val info = mutableStateOf(ScreenInfo())
+        rule.setContent {
+            RexTheme {
+                InputPanel(
+                    pane = active, model = model, controls = TerminalControls(sink, StickyModifiers()), info = info,
+                    isClaude = false, working = false, directTyping = false, hint = "Message",
+                    onPaste = {}, onToggleTyping = {},
+                )
+            }
+        }
+        rule.onNode(hasSetTextAction()).performTextInput("first draft")
+        active = laptop
+        rule.onNodeWithText("first draft").assertDoesNotExist()
+        rule.onNode(hasSetTextAction()).performTextInput("other draft")
+        active = studio
+        rule.onNodeWithText("first draft").assertIsDisplayed()
+        assertEquals("other draft", model.drafts[laptop])
+        assertEquals(emptyList<String>(), sent)
     }
 }

@@ -1,10 +1,12 @@
 package com.jeffarese.rexmobile.ui
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
+import android.os.PersistableBundle
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.widget.Toast
@@ -84,6 +86,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,8 +102,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -110,6 +113,7 @@ import androidx.compose.ui.layout.VerticalAlignmentLine
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -129,6 +133,7 @@ import com.jeffarese.rexmobile.model.AppModel
 import com.jeffarese.rexmobile.model.BlockMeta
 import com.jeffarese.rexmobile.model.ConnStatus
 import com.jeffarese.rexmobile.model.KeepScreenOn
+import com.jeffarese.rexmobile.model.PaneId
 import com.jeffarese.rexmobile.rex.FileUpload
 import com.jeffarese.rexmobile.rex.ProgramStatus
 import com.jeffarese.rexmobile.rex.RemoteFiles
@@ -160,7 +165,7 @@ private val NOT_LAGGED = MutableStateFlow(false)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
+fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch: (Target) -> Unit = {}) {
     val conn = model.connection(target.hostId)
     if (conn == null) {
         LaunchedEffect(Unit) { onBack() }
@@ -190,6 +195,9 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
     var menuLinks by remember { mutableStateOf(emptyList<String>()) }
     var linksDialog by remember { mutableStateOf<List<String>?>(null) }
     var commandsSheet by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    var switching by remember(conn, blockId) { mutableStateOf(false) }
+    var output by remember(conn, blockId) { mutableStateOf<OutputSnapshot?>(null) }
     var dismissedCommand by remember(blockId) { mutableStateOf<String?>(null) }
     var recentlyCopiedCommand by remember { mutableStateOf<String?>(null) }
     val terminalHaptics = rememberViewHaptics()
@@ -235,21 +243,21 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
         }
     }
 
-    val terminal = remember(blockId) { blockId?.let { model.terminal(conn, sid, it) } }
+    val terminal = remember(conn, blockId) { blockId?.let { model.terminal(conn, sid, it) } }
     // Photos and files from the paper clip go to this pane's machine, which types their paths into it.
-    val attachments = remember(blockId) {
+    val attachments = remember(conn, blockId) {
         blockId?.let { bid ->
             Attachments(context, scope, FileUpload.toTerminal(model.http, conn.config.url, sid, bid))
         }
     }
     // The pane's machine's files, for the file browser; its connection opens on first use.
-    val remoteFiles = remember(blockId) { blockId?.let { bid -> RemoteFiles(model.http, conn.config.url, sid, bid) } }
+    val remoteFiles = remember(conn, blockId) { blockId?.let { bid -> RemoteFiles(model.http, conn.config.url, sid, bid) } }
     DisposableEffect(remoteFiles) { onDispose { remoteFiles?.close() } }
     DisposableEffect(terminal) {
         if (terminal != null) {
             viewport.attach(terminal.session)
             terminal.view = viewport.terminalView
-            model.visibleBlockId = terminal.blockId
+            model.showPane(PaneId(conn.id, terminal.blockId))
             conn.markSeen(terminal.blockId)
         }
         onDispose {
@@ -257,7 +265,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
                 if (it.view === viewport.terminalView) it.view = null
                 it.setPhoneSized(false)
             }
-            model.visibleBlockId = null
+            terminal?.let { model.hidePane(PaneId(conn.id, it.blockId)) }
         }
     }
     LaunchedEffect(terminal, phoneMode) {
@@ -341,6 +349,8 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
     LaunchedEffect(blockId, claudeFooter) { if (claudeFooter) footerSeen = true }
 
     val meta = blockId?.let { state.blocks[it] }
+    val paneTitle = win?.let { windowTitle(it, meta) } ?: "Terminal"
+    val paneSource = (conn.config.label) + " · " + paneTitle
     val status = meta?.status
     val isClaude = programOf(meta).startsWith("claude") || claudeFooter || footerSeen
     // Only while connected is the status and screen read current: a dropped connection leaves them as they were.
@@ -404,7 +414,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
         if (collapsed) {
             val elsewhere = windows.filter { it.windowId != win?.windowId }.flatMap { it.blocks }.mapNotNull { state.blocks[it.blockId] }
             CollapsedHeader(
-                title = win?.let { windowTitle(it, meta) } ?: "Terminal",
+                title = paneTitle,
                 status = state.status,
                 agent = agentState(status),
                 // Other tabs can't be seen from here, so a dot says when one of them wants a look.
@@ -417,11 +427,23 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
             )
         } else Row(Modifier.fillMaxWidth().height(52.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = Rex.text) }
-            Column(Modifier.weight(1f)) {
-                Text(
-                    win?.let { windowTitle(it, meta) } ?: "Terminal", color = Rex.text, fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+            Column(
+                Modifier.weight(1f).heightIn(min = 48.dp)
+                    .semantics { contentDescription = "Switch terminal" }
+                    .clickable(role = Role.Button) {
+                        focusManager.clearFocus()
+                        switching = true
+                    },
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        paneTitle, color = Rex.text, fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(Icons.Outlined.ExpandMore, null, tint = Rex.textDim, modifier = Modifier.size(19.dp))
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     ConnectionDot(state.status)
                     Spacer(Modifier.width(6.dp))
@@ -482,6 +504,11 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
                     if (remoteFiles != null) DropdownMenuItem(text = { Text("Browse files") }, onClick = {
                         menu = false
                         browsing = true
+                    })
+                    if (terminal != null) DropdownMenuItem(text = { Text("Find in output") }, onClick = {
+                        menu = false
+                        focusManager.clearFocus()
+                        output = recentOutput(terminal)
                     })
                     DropdownMenuItem(text = { Text("Copy screen") }, onClick = {
                         copy(terminal?.let { visibleText(it, viewport.terminalView.topRow) }.orEmpty())
@@ -608,8 +635,9 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
         }
 
         // Input
+        val inputPane = blockId?.let { PaneId(conn.id, it) }
         InputPanel(
-            blockId = blockId,
+            pane = inputPane,
             model = model,
             controls = controls,
             info = info,
@@ -636,6 +664,45 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
         )
     }
 
+    if (switching) {
+        TerminalSwitcher(
+            model, blockId?.let { PaneId(conn.id, it) }, paneSource,
+            onDismiss = { switching = false },
+            onOpen = { next ->
+                // The host may have reconnected or moved a pane after the last composition.
+                val host = model.connection(next.hostId)
+                val match = host?.let { paneRows(it, it.state.value) }
+                    ?.firstOrNull { it.target.blockId == next.blockId && it.online }
+                when {
+                    match == null -> Toast.makeText(context, "Terminal is no longer available", Toast.LENGTH_SHORT).show()
+                    match.target == target -> {
+                        // This screen may have moved to another tab since its original navigation.
+                        switching = false
+                        windowId = target.windowId
+                        chosenBlock = target.blockId
+                    }
+                    else -> {
+                        switching = false
+                        onSwitch(match.target)
+                    }
+                }
+            },
+        )
+    }
+    output?.let { snapshot ->
+        if (terminal != null) FindOutputSheet(
+            paneSource, snapshot, onRefresh = { output = recentOutput(terminal) },
+            onCopy = { line ->
+                val clip = ClipData.newPlainText("Terminal line", line)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
+                }
+                (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
+                terminalHaptics.confirm()
+            },
+            onDismiss = { output = null },
+        )
+    }
     linksDialog?.let { links -> LinksDialog(links, context, onDismiss = { linksDialog = null }) }
     if (commandsSheet && info.value.detectedCommands.isNotEmpty()) {
         DetectedCommandsSheet(
@@ -658,7 +725,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
                     scope.launch {
                         // A pane that didn't close keeps its terminal, rather than a frozen one cut off from it.
                         runCatching { conn.closeBlock(sid, blockId) }
-                            .onSuccess { model.dropTerminal(blockId) }
+                            .onSuccess { model.dropTerminal(PaneId(conn.id, blockId)) }
                             .onFailure { e ->
                                 // Gone from the screen meanwhile; a call that ran out of time is a failure to tell about.
                                 if (e is CancellationException && e !is TimeoutCancellationException) return@launch
@@ -800,7 +867,7 @@ internal class CommandsOverlay {
  */
 @Composable
 internal fun InputPanel(
-    blockId: String?,
+    pane: PaneId?,
     model: AppModel,
     controls: TerminalControls,
     info: State<ScreenInfo>,
@@ -817,12 +884,14 @@ internal fun InputPanel(
     onTyped: () -> Unit = {},
     directTyped: SharedFlow<Unit>? = null,
     attachments: Attachments? = null,
-) {
-    var draft by remember(blockId) {
-        val saved = blockId?.let { model.drafts[it] }.orEmpty()
+) = key(pane) {
+    // Recreate the editor as well as the saved draft. A focused input field can otherwise
+    // retain text or deliver a pending edit to the newly selected pane.
+    var draft by remember {
+        val saved = pane?.let { model.drafts[it] }.orEmpty()
         mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
     }
-    var arrowsOpen by remember(blockId) { mutableStateOf(false) }
+    var arrowsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(directTyped) { directTyped?.collect { arrowsOpen = false } }
     fun updateDraft(v: TextFieldValue) {
         if (v.text != draft.text) {
@@ -830,8 +899,8 @@ internal fun InputPanel(
             onTyped()
         }
         draft = v
-        if (blockId != null) {
-            if (v.text.isEmpty()) model.drafts.remove(blockId) else model.drafts[blockId] = v.text
+        if (pane != null) {
+            if (v.text.isEmpty()) model.drafts.remove(pane) else model.drafts[pane] = v.text
         }
     }
     // While a menu is on screen its Enter (and Shift+Tab) answers it, so what would send them waits,
@@ -840,18 +909,18 @@ internal fun InputPanel(
         derivedStateOf { info.value.prompt?.let { it.kind == ScreenPrompt.Kind.MENU && !it.awaitsText() } == true }
     }
     // Claude's mode and effort as last known for this block, kept while a dialog hides its footer.
-    var lastMode by remember(blockId) { mutableStateOf(blockId?.let { model.modes[it] }) }
-    var lastEffort by remember(blockId) { mutableStateOf(blockId?.let { model.efforts[it] }) }
-    LaunchedEffect(blockId, info) {
+    var lastMode by remember { mutableStateOf(pane?.let { model.modes[it] }) }
+    var lastEffort by remember { mutableStateOf(pane?.let { model.efforts[it] }) }
+    LaunchedEffect(pane, info) {
         snapshotFlow { info.value }.collect { i ->
             if (i.prompt != null) return@collect
             i.claudeMode?.let { m ->
                 lastMode = m
-                if (blockId != null) model.modes[blockId] = m
+                if (pane != null) model.modes[pane] = m
             }
             i.claudeEffort?.let { e ->
                 lastEffort = e
-                if (blockId != null) model.efforts[blockId] = e
+                if (pane != null) model.efforts[pane] = e
             }
         }
     }
@@ -862,7 +931,7 @@ internal fun InputPanel(
         controls.submit(text)
         effortSetBy(text)?.let { level ->
             lastEffort = level
-            if (blockId != null) model.efforts[blockId] = level
+            if (pane != null) model.efforts[pane] = level
         }
         return true
     }
@@ -873,7 +942,7 @@ internal fun InputPanel(
     val stripShown by model.settings.claudeStripShown.flow.collectAsState()
     val stripItems by model.settings.stripItems.flow.collectAsState()
     val strip = remember(stripItems) { stripItems?.filter { it in STRIP_IDS } ?: DEFAULT_STRIP }
-    var allCommands by remember(blockId) { mutableStateOf(false) }
+    var allCommands by remember { mutableStateOf(false) }
     val suggestions = if (isClaude && !directTyping) slashSuggestions(draft.text) else null
     // A command being typed brings its suggestions up even while the strip is hidden.
     val commandsShown = allCommands && isClaude && !directTyping && (stripShown || suggestions != null)

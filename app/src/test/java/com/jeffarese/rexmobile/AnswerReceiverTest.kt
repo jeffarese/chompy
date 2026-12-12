@@ -10,10 +10,13 @@ import com.jeffarese.rexmobile.model.AppModel
 import com.jeffarese.rexmobile.model.ConnStatus
 import com.jeffarese.rexmobile.model.HostConnection
 import com.jeffarese.rexmobile.model.Notifier
+import com.jeffarese.rexmobile.model.PaneId
 import com.jeffarese.rexmobile.model.PanePrompt
 import com.jeffarese.rexmobile.model.PanePrompts
 import com.jeffarese.rexmobile.rex.obj
 import com.jeffarese.rexmobile.rex.str
+import java.time.Duration
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.buildJsonObject
@@ -27,8 +30,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import java.time.Duration
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Claude Code needing the user while the app is away, as a notification with its prompt's answers,
@@ -91,8 +92,8 @@ class AnswerReceiverTest {
         // As Android delivers it, to the app's own model, which has no such host.
         val prompt = PanePrompt("gone", "s1", "b1", PanePrompts.screenOf(vt("claude-permission-bash-staged"), 46, 30).prompt!!, seenAt = 7)
         model.notifier.post(Alert("gone", "s1", "b1", Alert.Kind.BLOCKED, "Fix the tests", null), "mac", prompt)
-        notification().actions.first().actionIntent.send()
-        waitFor("the answer") { text() == "Not answered: couldn't reach mac. Tap to open it." }
+        notification("gone").actions.first().actionIntent.send()
+        waitFor("the answer") { text("gone") == "Not answered: couldn't reach mac. Tap to open it." }
     }
 
     /** Leave the app watching, then have Claude Code in b1 say it needs the user; the notification posted. */
@@ -122,9 +123,9 @@ class AnswerReceiverTest {
         return model.connection(config.id)!!
     }
 
-    private fun notification(): Notification = notifications.getNotification("b1", Notifier.ALERT_ID)
+    private fun notification(hostId: String = config.id): Notification = notifications.getNotification(PaneId(hostId, "b1").tag, Notifier.ALERT_ID)
 
-    private fun text() = notification().extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+    private fun text(hostId: String = config.id) = notification(hostId).extras.getCharSequence(Notification.EXTRA_TEXT).toString()
 
     private fun tap(posted: Notification, label: String): Notifier.AnswerTap =
         Notifier.answerTap(shadowOf(posted.actions.first { it.title == label }.actionIntent).savedIntent)!!

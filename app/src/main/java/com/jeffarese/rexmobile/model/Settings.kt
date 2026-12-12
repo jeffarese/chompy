@@ -152,14 +152,17 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
 
     val homeShowSpaces = bool(HOME_SHOW_SPACES, true)
     val homeShowPaths = bool(HOME_SHOW_PATHS, true)
-    val recentLaunchFolders = list(RECENT_LAUNCH_FOLDERS)
     val lastLaunchMachineKey = string(LAST_LAUNCH_MACHINE, "")
     val lastLaunchKind = string(LAST_LAUNCH_KIND, "shell")
 
-    fun recordLaunchFolder(folder: String) {
-        val clean = folder.trim()
-        if (clean.isEmpty()) return
-        recentLaunchFolders.value = (listOf(clean) + recentLaunchFolders.value.filterNot { it == clean }).take(MAX_RECENT_FOLDERS)
+    // Old releases stored a single list with no owner. Don't guess which machine it came from.
+    fun recentLaunchFolders(machineKey: String): List<String> =
+        prefs.getString("$RECENT_LAUNCH_FOLDERS:$machineKey", null).orEmpty().split('\n').filter { it.isNotBlank() }
+
+    fun recordLaunchFolder(machineKey: String, folder: String) {
+        if (machineKey.isBlank() || folder.isBlank() || folder.any { it == '\n' || it == '\r' || it == '\u0000' }) return
+        val updated = (listOf(folder) + recentLaunchFolders(machineKey).filterNot { it == folder }).take(MAX_RECENT_FOLDERS)
+        prefs.edit().putString("$RECENT_LAUNCH_FOLDERS:$machineKey", updated.joinToString("\n")).apply()
     }
 
     /** Keep the lag note away from [blockId], forgetting the oldest beyond [MAX_LAG_NOTE_DISMISSED]. */

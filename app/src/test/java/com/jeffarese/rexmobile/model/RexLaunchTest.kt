@@ -69,6 +69,12 @@ class RexLaunchTest {
             val bashOpts = payloads[1].obj("layout")!!.obj("block")!!.obj("options")!!
             assertEquals("/tmp", bashOpts.str("cwd"))
             assertEquals("bash", bashOpts.str("shell"))
+
+            // Keep literal spaces and punctuation in an absolute directory from the browser.
+            val location = "/Users/alex/Tom's repo 100% "
+            host.launchTerminal(LaunchRequest(folder = location))
+            val options = payloads[2].obj("layout")!!.obj("block")!!.obj("options")!!
+            assertEquals(location, options.str("cwd"))
         } finally {
             host.disconnect()
             scope.cancel()

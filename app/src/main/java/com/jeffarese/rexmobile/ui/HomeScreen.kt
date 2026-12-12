@@ -42,16 +42,15 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsTopHeight
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ViewQuilt
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -63,8 +62,6 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
-import androidx.compose.ui.draw.shadow
-import androidx.compose.material.icons.automirrored.outlined.ViewQuilt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -108,16 +105,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -132,11 +127,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jeffarese.rexmobile.R
 import com.jeffarese.rexmobile.model.AppModel
 import com.jeffarese.rexmobile.model.BlockMeta
 import com.jeffarese.rexmobile.model.ConnStatus
@@ -145,6 +140,7 @@ import com.jeffarese.rexmobile.model.HostConfig
 import com.jeffarese.rexmobile.model.HostConnection
 import com.jeffarese.rexmobile.model.HostState
 import com.jeffarese.rexmobile.model.Liveness
+import com.jeffarese.rexmobile.model.PaneId
 import com.jeffarese.rexmobile.model.PanePrompt
 import com.jeffarese.rexmobile.model.PanePrompts
 import com.jeffarese.rexmobile.rex.ProgramStatus
@@ -152,10 +148,10 @@ import com.jeffarese.rexmobile.rex.RexCallException
 import com.jeffarese.rexmobile.rex.SessionSummary
 import com.jeffarese.rexmobile.rex.WindowView
 import com.jeffarese.rexmobile.terminal.PromptOption
-import com.jeffarese.rexmobile.R
 import com.jeffarese.rexmobile.ui.onboarding.Problem
 import com.jeffarese.rexmobile.ui.onboarding.classify
 import com.jeffarese.rexmobile.ui.onboarding.hint
+import java.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
@@ -164,7 +160,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import java.time.Instant
 
 /** Where to go when a row is tapped. */
 data class Target(val hostId: String, val sessionId: String, val windowId: String, val blockId: String?)
@@ -187,6 +182,7 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
     var watchOnly by remember { mutableStateOf(model.prefs.getBoolean("watch_only", false)) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    var statusFilter by rememberSaveable { mutableStateOf<BoardGroup?>(null) }
     // Set when the user opens search, so the keyboard comes up then, not when Home comes back with it open.
     var focusSearch by remember { mutableStateOf(false) }
     var collapsed by rememberSaveable { mutableStateOf(setOf<String>()) }
@@ -271,46 +267,58 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
         }
     }
 
-    // Back closes search before it leaves the app.
-    BackHandler(enabled = searching) {
-        searching = false
-        query = ""
+    // These are temporary views. Leave the user's saved Home layout and agents-only choice alone.
+    BackHandler(enabled = searching || statusFilter != null) {
+        if (searching) {
+            searching = false
+            query = ""
+        } else statusFilter = null
     }
 
     val stale = rememberStaleHosts(hosts)
-    val board = remember(hosts) { agentBoard(hosts.map { (c, st) -> c.config to st }) }
+    val allAgents = remember(hosts) { agentBoard(hosts.map { (c, st) -> c.config to st }) }
         .filterNot { cleared[it.key]?.hides(it) == true }
-    val needsYou = board.count { it.group == BoardGroup.NEEDS_YOU && it.hostId !in stale }
-    val working = board.count { it.group == BoardGroup.WORKING && it.hostId !in stale }
-    // A search hides the board, and with it the answers.
-    if (query.isBlank()) {
-        prompts.ReadScreens(model, board, online = hosts.filter { it.second.status == ConnStatus.ONLINE }.map { it.first.id }.toSet())
+    val words = remember(query) { searchWords(query) }
+    val focused = words.isNotEmpty() || statusFilter != null
+    val matches = remember(hosts, words) {
+        if (words.isEmpty()) emptyList() else hosts.flatMap { (conn, state) ->
+            paneRows(conn, state).filter { it.matches(words) }
+        }
     }
+    val matchingPanes = remember(matches) { matches.mapTo(HashSet()) { it.id } }
+    val results = if (words.isEmpty()) allAgents else allAgents.filter { PaneId(it.hostId, it.blockId) in matchingPanes }
+    val board = if (statusFilter == null) results else results.filter { it.group == statusFilter }
+    val otherPanes = remember(results, matches, watchOnly, statusFilter) {
+        if (matches.isEmpty() || statusFilter != null) emptyList() else {
+            val cards = results.mapTo(HashSet()) { PaneId(it.hostId, it.blockId) }
+            matches.filter { it.id !in cards && (!watchOnly || it.hasAgent) }
+        }
+    }
+    val online = hosts.filter { it.second.status == ConnStatus.ONLINE }.map { it.first.id }.toSet()
+    prompts.ReadScreens(model, board, online = online)
     val now by produceState(System.currentTimeMillis()) {
         while (true) {
             delay(30_000)
             value = System.currentTimeMillis()
         }
     }
-    val filtering = watchOnly || query.isNotBlank()
-    // The tabs whose agent is on the board, which the list below leaves out rather than show twice. A search
-    // hides the board, so then it finds them in the list.
-    val onBoard = remember(board, query) { if (query.isBlank()) board.map { it.hostId to it.window.windowId }.toSet() else emptySet() }
-    // Each host with its sessions and the tabs the search, the filter and the board leave. The list is built
-    // from this alone: it runs later than this composition, when the hosts flow may already hold a newer list.
-    val shown = remember(hosts, query, watchOnly, onBoard) {
-        hosts.map { (conn, state) ->
-            ShownHost(conn, state, state.sessions.map { s ->
-                s to state.views[s.sessionId]?.windows.orEmpty().filter { w ->
-                    (conn.id to w.windowId) !in onBoard && matches(w, state.blocks, query) &&
+    // Search results are individual panes, independent of how the normal session list is grouped.
+    val onBoard = remember(allAgents) { allAgents.map { it.hostId to it.window.windowId }.toSet() }
+    val shown = remember(hosts, watchOnly, onBoard, focused) {
+        if (focused) emptyList() else hosts.map { (conn, state) ->
+            ShownHost(conn, state, state.sessions.map { session ->
+                session to state.views[session.sessionId]?.windows.orEmpty().filter { w ->
+                    (conn.id to w.windowId) !in onBoard &&
                         (!watchOnly || w.blocks.any { state.blocks[it.blockId]?.statuses?.isNotEmpty() == true })
                 }
             })
         }
     }
-    // Agents only, with every agent on the board, leaves nothing below; that isn't worth a card saying so.
-    val nothingShown = filtering && board.isEmpty() && shown.any { it.state.sessions.isNotEmpty() } &&
-        shown.all { h -> h.sessions.all { it.second.isEmpty() } }
+    val nothingShown = board.isEmpty() && if (focused) {
+        otherPanes.isEmpty() && hosts.isNotEmpty()
+    } else {
+        watchOnly && shown.any { it.state.sessions.isNotEmpty() } && shown.all { h -> h.sessions.all { it.second.isEmpty() } }
+    }
 
     val pullState = rememberPullToRefreshState()
     BoxWithConstraints(Modifier.fillMaxSize().background(Rex.bg)) {
@@ -355,28 +363,32 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
                         Image(painterResource(R.drawable.chompy_head), contentDescription = null, modifier = Modifier.size(26.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Chompy", style = MaterialTheme.typography.headlineMedium, fontSize = 26.sp, color = Rex.text)
-                        Spacer(Modifier.width(12.dp))
-                        val summary = buildList {
-                            if (hosts.isNotEmpty()) add("${hosts.count { it.second.status == ConnStatus.ONLINE }}/${hosts.size} hosts")
-                            if (working > 0) add("$working working")
-                            if (needsYou > 0) add("$needsYou waiting")
-                        }.joinToString(" · ")
-                        Text(
-                            summary, color = Rex.textDim, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.weight(1f),
-                        )
+                        Spacer(Modifier.weight(1f))
+                        HostCount(online.size, hosts.size, onHosts)
                     }
                 }
                 item("update") { UpdateCard(model.updater, onOpen = { updateSheet = true }) }
-                if (searching) item("search") { SearchField(query, autoFocus = focusSearch, onFocused = { focusSearch = false }) { query = it } }
+                if (searching) item("search") {
+                    PaneSearch(
+                        query, "Search hosts, tasks or folders", onChange = { query = it },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                        autoFocus = focusSearch, onFocused = { focusSearch = false }, surface = Rex.surface,
+                    )
+                }
+                if (results.isNotEmpty() || statusFilter != null) item("filter") {
+                    BoardFilters(results, statusFilter) { selected ->
+                        statusFilter = selected
+                        scope.launch { list.scrollToItem(0) }
+                    }
+                }
                 val multiHost = hosts.size > 1
-                val effectiveGrouping = if (query.isNotBlank()) HomeGrouping.SPACES else grouping
+                val effectiveGrouping = if (focused) HomeGrouping.SPACES else grouping
 
-                if (shown.isEmpty()) item("empty") { EmptyState(onHosts) }
+                if (hosts.isEmpty()) item("empty") { EmptyState(onHosts) }
 
                 when (effectiveGrouping) {
                     HomeGrouping.SPACES -> {
-                        if (board.isNotEmpty() && query.isBlank()) {
+                        if (board.isNotEmpty()) {
                             board.groupBy { it.group }.toSortedMap().forEach { (group, entries) ->
                                 val clearable = group == BoardGroup.FAILED || group == BoardGroup.DONE
                                 item("board-${group.name}") {
@@ -387,7 +399,7 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
                                     AgentCard(
                                         e, multiHost, now, first = i == 0, last = i == entries.lastIndex, onOpen,
                                         onClear = if (clearable) ({ clear(listOf(e)) }) else null,
-                                        prompt = if (entryStale) null else prompts.promptOf(e),
+                                        prompt = if (e.hostId in online) prompts.promptOf(e) else null,
                                         answering = prompts.answering[e.key],
                                         onAnswer = { p, o -> answer(e, p, o) },
                                         live = !entryStale,
@@ -399,7 +411,28 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
                             }
                             item("board-end") { Spacer(Modifier.height(6.dp)) }
                         }
-                        if (nothingShown) item("no-match") { NothingShown(query, watchOnly, onShowAll = { setWatchOnly(false) }) }
+                        if (nothingShown) item("no-match") {
+                            NothingShown(query, watchOnly, statusFilter) {
+                                if (focused) {
+                                    query = ""
+                                    statusFilter = null
+                                } else setWatchOnly(false)
+                            }
+                        }
+                        if (otherPanes.isNotEmpty()) {
+                            item("other-title") {
+                                Text(
+                                    "Terminals · ${otherPanes.size}", color = Rex.textDim, fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                )
+                            }
+                            itemsIndexed(otherPanes, key = { _, pane -> "terminal-${pane.id.tag}" }) { _, pane ->
+                                PaneResult(
+                                    pane, !model.drafts[pane.id].isNullOrEmpty(), onOpen,
+                                    Modifier.padding(horizontal = 16.dp, vertical = 3.dp), showSpaces, showPaths,
+                                )
+                            }
+                        }
                         shown.forEach { (conn, state, sessions) ->
                             val isStale = conn.id in stale
                             val allRemaining = sessions.flatMap { (s, ws) -> ws.map { s.sessionId to it } }
@@ -418,10 +451,10 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
                                 }
                             } else {
                                 sessions.forEach { (s, windows) ->
-                                    if (filtering && windows.isEmpty()) return@forEach
+                                    if (watchOnly && windows.isEmpty()) return@forEach
                                     val view = state.views[s.sessionId]
                                     val key = "${conn.id}/${s.sessionId}"
-                                    val isCollapsed = key in collapsed && query.isBlank()
+                                    val isCollapsed = key in collapsed
                                     val allOnBoard = windows.isEmpty() && view?.windows.orEmpty().any { w -> (conn.id to w.windowId) in onBoard }
                                     item("session-$key") {
                                         SessionHeader(
@@ -473,7 +506,7 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
                                     AgentCard(
                                         e, multiHost, now, first = i == 0, last = i == entries.lastIndex, onOpen,
                                         onClear = if (clearable) ({ clear(listOf(e)) }) else null,
-                                        prompt = if (entryStale) null else prompts.promptOf(e),
+                                        prompt = if (e.hostId in online) prompts.promptOf(e) else null,
                                         answering = prompts.answering[e.key],
                                         onAnswer = { p, o -> answer(e, p, o) },
                                         live = !entryStale,
@@ -511,7 +544,7 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
                             if (mg.items.isEmpty() && mg.emptyHost != null) {
                                 item("machine-status-${mg.key}") { HostStatusCard(mg.emptyHost.first, mg.emptyHost.second) }
                             } else {
-                                itemsIndexed(mg.items, key = { _, it -> "machine-item-${mg.key}-${it.key}" }) { idx, entry ->
+                                itemsIndexed(mg.items, key = { _, it -> it.boardEntry?.let { e -> "agent-${e.key}" } ?: "machine-item-${mg.key}-${it.key}" }) { idx, entry ->
                                     val first = idx == 0
                                     val last = idx == mg.items.lastIndex
                                     if (entry.boardEntry != null) {
@@ -520,7 +553,7 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
                                         AgentCard(
                                             be, showHost = false, now = now, first = first, last = last, onOpen = onOpen,
                                             onClear = if (clearable) ({ clear(listOf(be)) }) else null,
-                                            prompt = if (mg.stale) null else prompts.promptOf(be),
+                                            prompt = if (be.hostId in online) prompts.promptOf(be) else null,
                                             answering = prompts.answering[be.key],
                                             onAnswer = { p, o -> answer(be, p, o) },
                                             live = !mg.stale,
@@ -541,7 +574,7 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
                         if (allFlat.isEmpty() && shown.isNotEmpty()) {
                             item("flat-quiet") { QuietAgentsCard(watchOnly = watchOnly, onLaunch = { launcherSheet = true }, onShowAll = { setWatchOnly(false) }) }
                         } else {
-                            itemsIndexed(allFlat, key = { _, it -> "flat-${it.key}" }) { idx, entry ->
+                            itemsIndexed(allFlat, key = { _, it -> it.boardEntry?.let { e -> "agent-${e.key}" } ?: "flat-${it.key}" }) { idx, entry ->
                                 val first = idx == 0
                                 val last = idx == allFlat.lastIndex
                                 if (entry.boardEntry != null) {
@@ -550,7 +583,7 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
                                     AgentCard(
                                         be, showHost = multiHost, now = now, first = first, last = last, onOpen = onOpen,
                                         onClear = if (clearable) ({ clear(listOf(be)) }) else null,
-                                        prompt = if (entry.stale) null else prompts.promptOf(be),
+                                        prompt = if (be.hostId in online) prompts.promptOf(be) else null,
                                         answering = prompts.answering[be.key],
                                         onAnswer = { p, o -> answer(be, p, o) },
                                         live = !entry.stale,
@@ -579,7 +612,7 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
             watchOnly = watchOnly,
             viewCustomized = viewCustomized,
             searching = searching,
-            hasUnseen = board.any { it.group != BoardGroup.WORKING },
+            hasUnseen = allAgents.any { it.group != BoardGroup.WORKING },
             updatePending = updatePending(model.updater),
             onSettings = onSettings,
             onView = { viewSheet = true },
@@ -805,84 +838,27 @@ private fun minutesSince(updatedAt: String?, now: Long): Long? {
     return ((now - then) / 60_000).coerceAtLeast(0)
 }
 
-private fun matches(w: WindowView, metas: Map<String, BlockMeta>, q: String): Boolean {
-    if (q.isBlank()) return true
-    val needle = q.trim().lowercase()
-    return (w.label?.lowercase()?.contains(needle) == true) || w.blocks.any { b ->
-        val m = metas[b.blockId] ?: return@any false
-        listOfNotNull(m.title, m.taskTitle, m.process, prettyPath(m.pwd), displayProgram(m)).any { it.lowercase().contains(needle) }
-    }
-}
-
-/** The search box; it takes the focus (and brings the keyboard up) when [autoFocus] is set, then calls [onFocused]. */
 @Composable
-private fun SearchField(query: String, autoFocus: Boolean, onFocused: () -> Unit, onChange: (String) -> Unit) {
-    val focus = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    LaunchedEffect(autoFocus) {
-        if (autoFocus) {
-            focus.requestFocus()
-            onFocused()
-        }
-    }
-    Row(
-        Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp)).background(Rex.surface).padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(Icons.Outlined.Search, null, tint = Rex.textDim, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Box(Modifier.weight(1f)) {
-            if (query.isEmpty()) Text("Search tabs, programs, folders", color = Rex.textFaint)
-            BasicTextField(
-                query, onChange,
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = Rex.text),
-                cursorBrush = SolidColor(Rex.accent),
-                // Results filter as you type, so the search key just puts the keyboard away to see them.
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = {
-                    keyboard?.hide()
-                    focusManager.clearFocus()
-                }),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-            )
-        }
-        // 18dp to see and 48dp to tap: the button spills past the icon's room rather than making the box taller.
-        if (query.isNotEmpty()) {
-            Box(Modifier.size(18.dp).wrapContentSize(unbounded = true)) {
-                IconButton(onClick = { onChange("") }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Outlined.Close, "Clear", tint = Rex.textDim, modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-    }
-}
-
-/** In place of a list the search or the agents-only filter has emptied, which looked like nothing was there. */
-@Composable
-private fun NothingShown(query: String, watchOnly: Boolean, onShowAll: () -> Unit) {
+private fun NothingShown(query: String, watchOnly: Boolean, group: BoardGroup?, onShowAll: () -> Unit) {
+    val filtered = query.isNotBlank() || group != null
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp)).background(Rex.surface).padding(start = 16.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
+            .clip(RoundedCornerShape(16.dp)).background(Rex.surface).padding(horizontal = 16.dp, vertical = 12.dp),
     ) {
-        val q = query.trim()
         Text(
-            if (q.isNotEmpty()) "No tabs match “$q”" else "No agent tabs right now",
+            when {
+                query.isNotBlank() -> "No matches for “${query.trim()}”"
+                group != null -> "No agents in ${group.label}"
+                else -> "No agent tabs right now"
+            },
             color = Rex.text, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(end = 8.dp),
         )
-        if (watchOnly) {
-            Text("Only tabs running an agent are shown.", color = Rex.textDim, fontSize = 13.sp, modifier = Modifier.padding(end = 8.dp))
-            TextButton(onClick = onShowAll) { Text("Show all tabs", color = Rex.accent) }
-        } else {
-            Spacer(Modifier.height(8.dp))
-        }
+        if (watchOnly) Text("Only tabs running an agent are shown.", color = Rex.textDim, fontSize = 13.sp)
+        TextButton(onClick = onShowAll) { Text(if (filtered) "Clear filters" else "Show all tabs", color = Rex.accent) }
     }
 }
 
-private fun BoardGroup.color() = when (this) {
+internal fun BoardGroup.color() = when (this) {
     BoardGroup.NEEDS_YOU -> Rex.blocked
     BoardGroup.FAILED -> Rex.error
     BoardGroup.DONE -> Rex.done

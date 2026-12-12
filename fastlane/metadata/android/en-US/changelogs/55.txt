@@ -1,0 +1,4 @@
+• Filter agents by status or search across hosts, tasks and folders. Answer prompts right in the results.
+• Tap the terminal title to switch panes and find unsent drafts. Drafts and notifications stay with the right host.
+• Use Find in output to search a local snapshot, refresh it or copy one line.
+• Filter folders, see the full launch path and pick from recent folders for each machine.

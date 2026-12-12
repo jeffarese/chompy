@@ -34,7 +34,7 @@ class NotifierTest {
 
     private fun alert(block: String, kind: Alert.Kind) = Alert("h1", "s1", block, kind, "Fix the tests", null)
 
-    private fun posted(block: String): Notification = shadowOf(system).getNotification(block, Notifier.ALERT_ID)
+    private fun posted(block: String): Notification = shadowOf(system).getNotification(PaneId("h1", block).tag, Notifier.ALERT_ID)
 
     /** Posted without a sound or pop-up of its own, as NotificationCompat silences one. */
     private val Notification.quiet get() = group == NotificationCompat.GROUP_KEY_SILENT
@@ -86,7 +86,7 @@ class NotifierTest {
 
         // As it does once the user has looked.
         now += 1_000
-        notifier.cancel("b1")
+        notifier.cancel(PaneId("h1", "b1"))
         notifier.post(alert("b1", Alert.Kind.BLOCKED), "mac")
         assertFalse(posted("b1").quiet)
     }
@@ -189,7 +189,7 @@ class NotifierTest {
         notifier.answered(tap, PanePrompts.Answer.ANSWERED)
         assertEquals("Answered: Yes", text("b1"))
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
-        assertNull(shadowOf(system).getNotification("b1", Notifier.ALERT_ID))
+        assertNull(shadowOf(system).getNotification(PaneId("h1", "b1").tag, Notifier.ALERT_ID))
 
         // Claude finishing meanwhile stays: its alert has taken the answer's place.
         notifier.post(alert("b1", Alert.Kind.BLOCKED), "mac", prompt)

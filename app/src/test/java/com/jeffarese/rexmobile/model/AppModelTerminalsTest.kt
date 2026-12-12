@@ -10,6 +10,7 @@ import com.jeffarese.rexmobile.FakeRex
 import com.jeffarese.rexmobile.terminal.RemoteTerminal
 import com.jeffarese.rexmobile.terminal.showOnScreen
 import kotlinx.coroutines.cancel
+import org.junit.Assert.assertNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
@@ -37,7 +38,7 @@ class AppModelTerminalsTest {
 
     @After
     fun tearDown() {
-        blocks.forEach(model::dropTerminal)
+        blocks.forEach { model.dropTerminal(PaneId(config.id, it)) }
         model.connections.value.forEach { it.disconnect() }
         model.scope.cancel()
     }
@@ -76,7 +77,7 @@ class AppModelTerminalsTest {
         network(ConnectivityManager.TYPE_WIFI)
         val host = host()
         val looked = (1..5).map { look(host, "b$it") }
-        model.visibleBlockId = "b5"
+        model.showPane(PaneId(config.id, "b5"))
         // The sixth fills the room; the seventh takes the sixth's place, not that of one looked at.
         model.prewarm(host, "s1", "b6")
         model.prewarm(host, "s1", "b7")
@@ -101,7 +102,7 @@ class AppModelTerminalsTest {
         val onScreen = look(host, "b1")
         val paused = look(host, "b2")
         val streaming = look(host, "b3")
-        model.visibleBlockId = "b1"
+        model.showPane(PaneId(config.id, "b1"))
         onScreen.pause()
         paused.pause()
 
@@ -132,5 +133,32 @@ class AppModelTerminalsTest {
             if (System.currentTimeMillis() > until) throw AssertionError("timed out waiting for $what")
             pump(25)
         }
+    }
+
+    @Test
+    fun closingOneHostDoesNotEvictOrClearTheOtherHostsPane() {
+        model.onForeground()
+        val studio = host()
+        val other = model.hostStore.add("Laptop", "laptop.test")
+        waitFor("second host") { model.connection(other.id) != null }
+        val laptop = model.connection(other.id)!!
+        val first = look(studio, "b1")
+        val second = look(laptop, "b1")
+        assertNotSame(first, second)
+        assertSame(first, model.terminal(studio, "s1", "b1"))
+        val a = PaneId(studio.id, "b1")
+        val b = PaneId(laptop.id, "b1")
+        model.showPane(a)
+        model.showPane(b)
+        model.hidePane(a)
+        assertEquals(b, model.visiblePane)
+        model.drafts[a] = "one"
+        model.drafts[b] = "two"
+        model.dropTerminal(a)
+        assertSame(second, model.terminal(laptop, "s1", "b1"))
+        assertEquals(listOf(b), model.recentPanes)
+        assertNull(model.drafts[a])
+        assertEquals("two", model.drafts[b])
+        model.dropTerminal(b)
     }
 }

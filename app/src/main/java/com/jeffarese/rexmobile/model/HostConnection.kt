@@ -676,7 +676,7 @@ class HostConnection(
 
     fun launchMachines(): List<LaunchMachine> {
         val st = _state.value
-        val folders = st.blocks.values.mapNotNull { it.pwd?.trim()?.takeIf { p -> p.isNotEmpty() } }.distinct()
+        val folders = st.blocks.values.mapNotNull { it.pwd?.takeIf { p -> p.isNotBlank() } }.distinct()
         return listOf(
             LaunchMachine(
                 hostId = id,
@@ -698,7 +698,8 @@ class HostConnection(
         val bid = sample.key
         return runCatching {
             RemoteFiles(client, config.url, sid, bid).use { rf ->
-                val listing = rf.list(path?.trim().orEmpty())
+                val listing = rf.list(path.orEmpty())
+                if (listing.status != "ok") return null
                 val dirs = listing.entries.orEmpty().filter { !it.file }.map { it.name }.sortedBy { it.lowercase() }
                 FolderListing(path = listing.path, home = listing.home, folders = dirs)
             }
@@ -706,7 +707,7 @@ class HostConnection(
     }
 
     suspend fun launchTerminal(request: LaunchRequest): CreatedLaunch {
-        val folder = request.folder?.trim()?.takeIf { it.isNotEmpty() }
+        val folder = request.folder?.takeIf { it.isNotBlank() }
         val custom = request.customCommand?.trim()?.takeIf { it.isNotEmpty() }
         val label = request.label?.trim()?.takeIf { it.isNotEmpty() }
 

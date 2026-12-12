@@ -44,8 +44,8 @@ class AppModelTest {
 
     @After
     fun tearDown() {
-        model.dropTerminal("b1")
-        model.dropTerminal("b2")
+        model.dropTerminal(PaneId(config.id, "b1"))
+        model.dropTerminal(PaneId(config.id, "b2"))
         model.connections.value.forEach { it.disconnect() }
         model.scope.cancel()
     }
@@ -63,7 +63,7 @@ class AppModelTest {
         // As after "Stay connected after leaving" ran out.
         shown.pause()
         other.pause()
-        model.visibleBlockId = "b1"
+        model.showPane(PaneId(config.id, "b1"))
 
         model.onForeground()
         assertFalse(shown.paused)
@@ -139,7 +139,7 @@ class AppModelTest {
         val raised = java.util.concurrent.CopyOnWriteArrayList<Alert>()
         // Listening before the events go: an alert raised with no one listening is gone.
         val listening = model.scope.launch(start = CoroutineStart.UNDISPATCHED) { model.alerts.collect { raised += it } }
-        model.visibleBlockId = "b1"
+        model.showPane(PaneId(config.id, "b1"))
         fun blocked(bid: String) = rex.controls.last().blockEvent(bid, "program_status_changed", buildJsonObject {
             putJsonObject("record") { put("id", "claude"); put("state", "blocked"); put("kind", "question") }
         })

@@ -28,6 +28,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -233,4 +237,39 @@ class HomeAnswersTest {
     }
 
     private fun vt(name: String) = javaClass.classLoader!!.getResource("screens/$name.vt")!!.readText()
+
+    @Test
+    fun searchCombinesHostAndTaskAndKeepsTheMatchingPromptInteractive() {
+        show()
+        rule.onNodeWithContentDescription("Search").performClick()
+        rule.onNode(hasSetTextAction()).performTextInput("sTuDiO   tests")
+        rule.waitForIdle()
+        assertTrue("the matching agent stays on the board", shows("Fix the tests"))
+        assertFalse(shows("Task b2"))
+        assertFalse(shows("Task b3"))
+        assertTrue("its prompt stays actionable", offers("No"))
+        assertTrue("search doesn't press keys", pressed.isEmpty())
+        onPress = { rex.block("b1").screen = "\u001b[H⏺ Done." }
+        rule.onNodeWithText("No").performClick()
+        rule.waitUntil(10_000) { offers("Answered: No") }
+        assertEquals(listOf("digit_4 press", "digit_4 release"), pressed.toList())
+    }
+
+    @Test
+    fun aQueryWithNoResultsCanBeChangedOrCleared() {
+        show()
+        rule.onNodeWithContentDescription("Search").performClick()
+        val field = rule.onNode(hasSetTextAction())
+        field.performTextInput("missing-project-123")
+        rule.waitForIdle()
+        assertTrue("the user can distinguish no matches from no connections", shows("No match"))
+        assertFalse(offers("Yes"))
+        field.performTextReplacement("task b2")
+        rule.waitForIdle()
+        assertTrue(shows("Task b2"))
+        assertFalse(shows("Task b3"))
+        field.performTextReplacement("")
+        rule.waitUntil(5_000) { offers("Yes") }
+        assertTrue(pressed.isEmpty())
+    }
 }

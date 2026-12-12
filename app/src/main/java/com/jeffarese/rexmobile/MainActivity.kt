@@ -242,7 +242,15 @@ class MainActivity : ComponentActivity() {
                                 stack = listOf(Screen.Home)
                             })
                             // A new target is a new screen: its tab, pane and terminal view start fresh.
-                            is Screen.Terminal -> key(s.target) { TerminalScreen(model, s.target, onBack = ::pop) }
+                            is Screen.Terminal -> key(s.target) {
+                                TerminalScreen(model, s.target, onBack = ::pop, onSwitch = { next ->
+                                    // Replace this screen so Back always returns to the same Home view.
+                                    if (stack.lastOrNull() == s) {
+                                        back = false
+                                        stack = stack.dropLast(1) + Screen.Terminal(next)
+                                    }
+                                })
+                            }
                         }
                     }
                     AlertBanner(model, onOpen = { target ->

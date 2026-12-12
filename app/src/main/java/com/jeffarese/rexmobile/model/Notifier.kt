@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -102,12 +103,12 @@ class Notifier(private val context: Context, now: () -> Long = SystemClock::elap
             .setAutoCancel(true)
             .setContentIntent(openPane(alert.hostId, alert.sessionId, alert.blockId))
             // An agent flipping between states updates its notification without buzzing each time.
-            .setSilent(!pacer.alerts(alert.blockId, alert.kind))
+            .setSilent(!pacer.alerts(alert.paneId.tag, alert.kind))
         if (prompt != null) {
             offered(prompt).forEach { builder.addAction(answerAction(prompt, it, alert.title, hostLabel)) }
             builder.addExtras(bundleOf(EXTRA_SEEN_AT to prompt.seenAt))
         }
-        runCatching { manager.notify(alert.blockId, ALERT_ID, builder.build()) }
+        postNotification(ALERT_ID, builder.build(), alert.paneId.tag)
     }
 
     /** Say [tap]'s answer is on its way, in place of the buttons, so a second tap can't send another. */
@@ -119,12 +120,12 @@ class Notifier(private val context: Context, now: () -> Long = SystemClock::elap
         when (result) {
             PanePrompts.Answer.ANSWERED -> {
                 // Claude asking again soon after is news, not an agent flipping between states.
-                pacer.forget(tap.prompt.blockId)
+                pacer.forget(tap.prompt.paneId.tag)
                 update(tap, "Answered: ${tap.option.label}")
                 // Gone after a moment, unless a newer alert for the pane has taken its place, such as Claude
                 // finishing soon after. Android's own timeout would take that away too: it cancels whatever
                 // the pane's notification is by then.
-                main.postDelayed({ if (showing(tap.prompt)) manager.cancel(tap.prompt.blockId, ALERT_ID) }, ANSWERED_SHOWN_MS)
+                main.postDelayed({ if (showing(tap.prompt)) manager.cancel(tap.prompt.paneId.tag, ALERT_ID) }, ANSWERED_SHOWN_MS)
             }
             PanePrompts.Answer.UNCONFIRMED -> update(tap, "Sent ${tap.option.label}, but Claude didn't seem to take it. Tap to check.")
             PanePrompts.Answer.CHANGED -> update(tap, "Not answered: the screen has changed since. Tap to open it.")
@@ -152,17 +153,27 @@ class Notifier(private val context: Context, now: () -> Long = SystemClock::elap
             .setContentIntent(openPane(p.hostId, p.sessionId, p.blockId))
             .addExtras(bundleOf(EXTRA_SEEN_AT to p.seenAt))
             .build()
-        runCatching { manager.notify(p.blockId, ALERT_ID, notification) }
+        postNotification(ALERT_ID, notification, p.paneId.tag)
     }
 
     /** Whether the pane's notification is still the one that offered [p], or what an answer to it made of it. */
     private fun showing(p: PanePrompt) = runCatching { manager.activeNotifications }.getOrDefault(emptyList())
-        .any { it.tag == p.blockId && it.id == ALERT_ID && it.notification.extras.getLong(EXTRA_SEEN_AT) == p.seenAt }
+        .any { it.tag == p.paneId.tag && it.id == ALERT_ID && it.notification.extras.getLong(EXTRA_SEEN_AT) == p.seenAt }
 
     /** The pane's notification, once the user has seen the pane. */
-    fun cancel(blockId: String) {
-        pacer.forget(blockId)
-        manager.cancel(blockId, ALERT_ID)
+    internal fun cancel(pane: PaneId) {
+        pacer.forget(pane.tag)
+        manager.cancel(pane.tag, ALERT_ID)
+    }
+
+    internal fun updateWatching(text: String) = postNotification(WATCHING_ID, watching(text))
+
+    private fun postNotification(id: Int, notification: Notification, tag: String? = null) {
+        try {
+            manager.notify(tag, id, notification)
+        } catch (_: SecurityException) {
+            // Android can revoke notification access while the background service is running.
+        }
     }
 
     fun cancelAll() {
@@ -212,13 +223,13 @@ class Notifier(private val context: Context, now: () -> Long = SystemClock::elap
                 ),
             )
             .build()
-        runCatching { manager.notify(UPDATED_ID, notification) }
+        postNotification(UPDATED_ID, notification)
     }
 
     private fun openPane(hostId: String, sessionId: String, blockId: String): PendingIntent =
         // One per pane, so each opens its own.
         PendingIntent.getActivity(
-            context, blockId.hashCode(), paneIntent(context, hostId, sessionId, blockId),
+            context, 0, paneIntent(context, hostId, sessionId, blockId),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
@@ -231,6 +242,7 @@ class Notifier(private val context: Context, now: () -> Long = SystemClock::elap
         val index = prompt.prompt.options.indexOf(option)
         val intent = Intent(context, AnswerReceiver::class.java)
             .setAction(ACTION_ANSWER)
+            .setData(paneUri(prompt.hostId, prompt.blockId))
             .putExtra(EXTRA_HOST, prompt.hostId)
             .putExtra(EXTRA_SESSION, prompt.sessionId)
             .putExtra(EXTRA_BLOCK, prompt.blockId)
@@ -244,7 +256,7 @@ class Notifier(private val context: Context, now: () -> Long = SystemClock::elap
             .putExtra(EXTRA_HOST_LABEL, hostLabel)
         // One per pane and option, so each button carries its own.
         val pending = PendingIntent.getBroadcast(
-            context, "${prompt.blockId}#$index".hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            context, index, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Action.Builder(0, option.label, pending)
             .setAuthenticationRequired(true)
@@ -285,10 +297,16 @@ class Notifier(private val context: Context, now: () -> Long = SystemClock::elap
         /** How long "Answered" shows before the notification goes. */
         private const val ANSWERED_SHOWN_MS = 4_000L
 
+        // Android ignores extras when comparing pending intents. Distinguish panes even when
+        // their block IDs or hash codes match. These intents always name an in-app component.
+        private fun paneUri(hostId: String, blockId: String): Uri =
+            Uri.Builder().scheme("agent").authority("pane").appendPath(hostId).appendPath(blockId).build()
+
         /** Opens the pane, as a tap on its notification does. */
         fun paneIntent(context: Context, hostId: String, sessionId: String, blockId: String): Intent =
             Intent(context, MainActivity::class.java)
                 .setAction(ACTION_OPEN_PANE)
+                .setData(paneUri(hostId, blockId))
                 .putExtra(EXTRA_HOST, hostId)
                 .putExtra(EXTRA_SESSION, sessionId)
                 .putExtra(EXTRA_BLOCK, blockId)

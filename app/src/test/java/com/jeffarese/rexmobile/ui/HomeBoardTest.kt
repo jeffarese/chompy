@@ -24,6 +24,9 @@ import com.jeffarese.rexmobile.FakeRex.Companion.status
 import com.jeffarese.rexmobile.model.AppModel
 import com.jeffarese.rexmobile.model.HostConnection
 import kotlinx.coroutines.cancel
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTextInput
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -137,5 +140,30 @@ class HomeBoardTest {
         val row = rule.onNodeWithTag("window:w1").fetchSemanticsNode()
         assertEquals("Close tab", row.config[SemanticsActions.OnLongClick].label)
         assertEquals(true, row.config.getOrNull(SemanticsProperties.ContentDescription)?.contains("3 panes"))
+    }
+
+    @Test
+    fun aStatusFilterIsTemporaryAndDoesNotChangeTheSavedGrouping() {
+        show("b1" to "blocked", "b2" to "working")
+        val grouping = model.settings.homeGrouping.value
+        rule.onNodeWithTag("filter:Working").performClick()
+        rule.waitUntil(5_000) { !onBoard("b1") && onBoard("b2") }
+        rule.onNodeWithTag("filter:All").performClick()
+        rule.waitUntil(5_000) { onBoard("b1") && onBoard("b2") }
+        assertEquals(grouping, model.settings.homeGrouping.value)
+    }
+
+    @Test
+    fun clearingAFilteredGroupKeepsTheUnmatchedCardUnseen() {
+        show("b1" to "done", "b2" to "done")
+        rule.onNodeWithContentDescription("Search").performClick()
+        rule.onNode(hasSetTextAction()).performTextInput("b1")
+        rule.waitUntil(5_000) { onBoard("b1") && !onBoard("b2") }
+        rule.onNodeWithText("Clear").performClick()
+        rule.waitUntil(5_000) { !onBoard("b1") }
+        home = false
+        rule.waitForIdle()
+        rule.waitUntil(5_000) { unseen("b1") == false }
+        assertEquals(true, unseen("b2"))
     }
 }

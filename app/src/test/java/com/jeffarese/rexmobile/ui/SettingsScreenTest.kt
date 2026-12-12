@@ -1,5 +1,6 @@
 package com.jeffarese.rexmobile.ui
 
+import android.os.Looper
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.test.assertIsDisplayed
@@ -32,6 +33,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -87,20 +89,26 @@ class SettingsScreenTest {
         assertEquals(null, settings.stripItems.value)
     }
 
+    // Compose can be idle before the background theme flow dispatches its colors to the main looper.
+    private fun awaitPalette(ready: () -> Boolean) = rule.waitUntil(5_000) {
+        shadowOf(Looper.getMainLooper()).idle()
+        ready()
+    }
+
     @Test
     fun aThemeIsWornAtOnceAndALightOneMakesTheAppLight() {
         show()
         scrollTo("Theme").performClick()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Panthalassa"))
         rule.onNodeWithText("Panthalassa").performClick()
-        rule.waitForIdle()
+        awaitPalette { Rex.bg == Color(0xFF091A30) }
         assertEquals("panthalassa", settings.themeDark.value)
         assertEquals(Color(0xFF091A30), Rex.bg)
         assertTrue(Rex.palette.dark)
 
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Chalk"))
         rule.onNodeWithText("Chalk").performClick()
-        rule.waitForIdle()
+        awaitPalette { Rex.bg == Color(0xFFFAFBFC) }
         assertEquals(Appearance.LIGHT, settings.appearance.value)
         assertEquals("chalk", settings.themeLight.value)
         assertFalse(Rex.palette.dark)
@@ -109,7 +117,7 @@ class SettingsScreenTest {
         // Back to the app's own look.
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("This app's own"))
         rule.onNodeWithText("This app's own").performClick()
-        rule.waitForIdle()
+        awaitPalette { Rex.palette == Palette.Default }
         assertEquals(Appearance.DARK, settings.appearance.value)
         assertEquals(Palette.Default, Rex.palette)
     }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,8 +51,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jeffarese.rexmobile.model.Alert
 import com.jeffarese.rexmobile.model.AppModel
-import kotlinx.coroutines.delay
+import com.jeffarese.rexmobile.model.paneId
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /**
  * A banner at the top for agents that finish or need you, wherever you are in the app. Swipe it up to
@@ -67,7 +69,7 @@ fun AlertBanner(model: AppModel, onOpen: (Target) -> Unit) {
     LaunchedEffect(Unit) {
         model.alerts.collect { a ->
             // Nothing from the pane on screen needs a banner, a question included: it is in front of you.
-            if (a.blockId == model.visibleBlockId) return@collect
+            if (a.paneId == model.visiblePane) return@collect
             // Nor does an agent whose card is on screen on Home: the card shows it, moving to its group. A screen
             // reader still gets the banner, as the banner is what says it aloud.
             if ("${a.hostId}/${a.blockId}" in model.cardsOnScreen && screenReader?.isTouchExplorationEnabled != true) return@collect
@@ -83,7 +85,7 @@ fun AlertBanner(model: AppModel, onOpen: (Target) -> Unit) {
             // finished now needing you, gets its full time.
             when {
                 a.kind == Alert.Kind.BELL -> if (showing.kind == Alert.Kind.BELL) current = a
-                a.blockId == showing.blockId && a.kind == showing.kind -> current = a
+                a.paneId == showing.paneId && a.kind == showing.kind -> current = a
                 else -> {
                     current = a
                     shownAt = System.currentTimeMillis()
@@ -108,7 +110,7 @@ fun AlertBanner(model: AppModel, onOpen: (Target) -> Unit) {
     ) {
         val alert = a ?: return@AnimatedVisibility
         val host = model.connection(alert.hostId)
-        val program = programOf(host?.state?.value?.blocks?.get(alert.blockId))
+        val program = programOf(host?.state?.collectAsState()?.value?.blocks?.get(alert.blockId))
         val dismissAt = with(LocalDensity.current) { 48.dp.toPx() }
         AlertCard(
             alert, host?.config?.label, program,
