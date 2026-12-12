@@ -25,7 +25,13 @@ data class ScreenInfo(
     val fyi: FyiNote? = null,
     /** The survey Claude Code shows over its input box and any note, such as "How is Claude doing this session?", if one shows. */
     val survey: ClaudeSurvey? = null,
+    /** Terminal commands detected on the visible screen, newest first, for one-tap copying. */
     val detectedCommands: List<DetectedCommand> = emptyList(),
+    val picker: AgentPicker? = null,
+    val footerModel: String? = null,
+    val codexEffort: String? = null,
+    val codexInputBusy: Boolean = false,
+    val hasConversation: Boolean = false,
 )
 
 /**
@@ -378,7 +384,26 @@ object ScreenReader {
         val footer = rows.subList(0, end + 1).filter { !it.blank }.takeLast(3).map { it.text }.asReversed()
         val yesNoLine = cursorLine?.replace('\u00a0', ' ') ?: rows.getOrNull(cursorRow)?.text
         val fyi = box?.let { fyiOf(lines, rows, it.first, columns, style = style) }
+        val picker = agentPicker(lines, style)
+        val model = footerModel(bottom, lines)
+        val input = rows.indexOfLast { it.text.trimStart().startsWith("›") }
+        val codexBusy = picker == null && input in maxOf(0, end - 5)..end && rows[input].text.let { text ->
+            (text.indexOf('›') + 1 until text.length).any { i ->
+                !text[i].isWhitespace() && (style == null ||
+                    TextStyle.decodeEffect(style(input, i)) and TextStyle.CHARACTER_ATTRIBUTE_DIM == 0)
+            }
+        }
+        val lastPrompt = box?.first ?: input
+        val conversation = lastPrompt > 0 && rows.take(lastPrompt).any { row ->
+            val t = row.text.trimStart()
+            (t.startsWith("›") || t.startsWith("❯")) && t.drop(1).trim().let { it.isNotEmpty() && !it.startsWith("/") }
+        }
         return ScreenInfo(
+            picker = picker,
+            footerModel = model?.first,
+            codexEffort = model?.second,
+            codexInputBusy = codexBusy,
+            hasConversation = picker == null && conversation,
             prompt = readPreviewQuestion(lines, rows, style) ?: readMenu(rows, style) ?: yesNoLine?.let(::readYesNo),
             claudeMode = footer.firstNotNullOfOrNull(::modeOf),
             claudeEffort = effortOf(rows.map { it.text }, bottom, footer),

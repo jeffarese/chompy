@@ -110,6 +110,7 @@ class AppModel(
      * Claude's effort level per block as last known, read from its footer or set from this app;
      * the Claude strip shows it while the screen doesn't. Main thread only.
      */
+    internal val startedAgents = HashMap<PaneId, String>()
     internal val efforts = HashMap<PaneId, String>()
 
     /** Claude's permission mode per block as last read from its footer, shown while a dialog hides it. Main thread only. */
@@ -372,6 +373,7 @@ class AppModel(
         terminals.remove(pane)?.close()
         visits.remove(pane)
         drafts.remove(pane)
+        startedAgents.remove(pane)
         modes.remove(pane)
         efforts.remove(pane)
     }

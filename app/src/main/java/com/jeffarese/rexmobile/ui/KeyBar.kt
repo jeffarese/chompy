@@ -170,6 +170,8 @@ internal fun KeyBar(
     keypad: KeypadState = remember { KeypadState() },
     overlay: CommandsOverlay? = null,
     onExpand: () -> Unit = {},
+    agentActions: (@Composable () -> Unit)? = null,
+    showActions: Boolean = false,
 ) {
     val haptics = rememberViewHaptics()
     val mods = controls.modifiers
@@ -259,7 +261,7 @@ internal fun KeyBar(
         val reserve = if (profile == KeyProfile.CODEX && room >= 288.dp) 40.dp else 0.dp
         val slots = ((room - reserve).value / 48).toInt().coerceIn(3, 10)
         val layout = remember(profile, keys, shiftTab, slots) { keyLayout(profile, keys, shiftTab, slots) }
-        val hasMore = layout.extra.isNotEmpty() || onToggleStrip != null || compact
+        val hasMore = agentActions != null || layout.extra.isNotEmpty() || onToggleStrip != null || compact
         val panel: (@Composable () -> Unit)? = when {
             keypad.panel == Panel.ARROWS -> ({
                 val arrows = listOf("←", "↑", "↓", "→")
@@ -272,7 +274,7 @@ internal fun KeyBar(
             })
             keypad.panel == Panel.MORE && hasMore -> ({
                 ExtraKeys(
-                    profile, stripShown,
+                    profile, stripShown, agentActions = if (showActions) null else agentActions,
                     onToggleStrip = onToggleStrip?.let { toggle -> { keypad.close(); toggle() } },
                     ids = layout.extra, grouped = keys == DEFAULT_KEY_BAR_IDS,
                     keyboard = if (compact) ({ keyboard() }) else null,
@@ -286,6 +288,7 @@ internal fun KeyBar(
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (overlay == null) panel?.invoke()
+            if (showActions) agentActions?.invoke()
             Row(
                 Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -323,6 +326,7 @@ internal fun KeyBar(
 private fun ExtraKeys(
     profile: KeyProfile,
     stripShown: Boolean,
+    agentActions: (@Composable () -> Unit)?,
     onToggleStrip: (() -> Unit)?,
     ids: List<String>,
     grouped: Boolean,
@@ -354,6 +358,7 @@ private fun ExtraKeys(
             }
             keyboard?.invoke()
         }
+        agentActions?.invoke()
         keyRows(ids, grouped, columns).forEach { row -> KeyRow(row, cap) }
     }
 }

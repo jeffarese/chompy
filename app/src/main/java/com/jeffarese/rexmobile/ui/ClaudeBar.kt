@@ -265,9 +265,13 @@ private fun EffortChip(effort: String?, enabled: Boolean, whyNot: String, onClic
 
 /** Rising bars, as many lit as [effort] is high; for "auto" or none, all of them faint. */
 @Composable
-private fun EffortMeter(effort: String?, modifier: Modifier) {
+internal fun EffortMeter(effort: String?, modifier: Modifier) {
     val bars = EFFORT_LEVELS.size - 1
-    val lit = EFFORT_LEVELS.indexOf(effort).let { if (it in 0 until bars) it + 1 else 0 }
+    val lit = when (val value = effort?.lowercase()) {
+        "extra high" -> 4
+        "persistent", "ultra" -> bars
+        else -> EFFORT_LEVELS.indexOf(value).let { if (it in 0 until bars) it + 1 else 0 }
+    }
     val auto = effort == "auto"
     Canvas(modifier) {
         val gap = size.width / (bars * 3 - 1)

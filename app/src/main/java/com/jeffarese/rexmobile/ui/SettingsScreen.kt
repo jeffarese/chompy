@@ -317,7 +317,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onHosts: () -> Unit, onS
                     val keys = remember(hiddenKeys, keyOrder) { settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS) }
                     SwitchRow(
                         "Agent shortcuts",
-                        "Show Questions for Codex, Mode for Claude and navigation keys for agents.",
+                        "Show model and effort controls before the first turn, then in More keys. Includes Questions for Codex and Mode for Claude.",
                         agentKeys,
                     ) { settings.agentKeys.value = it }
                     Divider()

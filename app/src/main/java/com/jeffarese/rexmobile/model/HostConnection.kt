@@ -71,7 +71,10 @@ data class BlockMeta(
     /** Something happened that the user hasn't looked at: a bell, a notification, a finished or blocked agent. */
     val unseen: Boolean = false,
     val notification: String? = null,
+    val turn: Long? = null,
 ) {
+    val hasAgentTurn: Boolean get() = turn?.let { it > 0 } ?: (status != null)
+
     /** The status that matters most: blocked, then error, working, done. */
     val status: ProgramStatus?
         get() = statuses.maxByOrNull { statusRank(it.state) }?.takeIf { statusRank(it.state) > 0 }

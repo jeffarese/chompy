@@ -399,7 +399,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
         !live || syncing -> "Waiting for the connection…"
         else -> null
     }
-    val agentPane = isCodex || isClaude || meta?.statuses?.isNotEmpty() == true
+    val agentPane = Agent.from(program) != null || isCodex || isClaude || meta?.statuses?.isNotEmpty() == true
 
     Column(
         // Any touch on the screen counts, the terminal's included: seen on its way down, and left for what it lands on.
@@ -645,6 +645,8 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
             info = info,
             isClaude = isClaude,
             isCodex = isCodex,
+            program = program,
+            hasActivity = meta?.hasAgentTurn == true,
             working = working,
             directTyping = directTyping,
             hint = when {
@@ -890,6 +892,8 @@ internal fun InputPanel(
     directTyped: SharedFlow<Unit>? = null,
     attachments: Attachments? = null,
     isCodex: Boolean = false,
+    program: String = "",
+    hasActivity: Boolean = false,
 ) = key(pane) {
     // Recreate the editor as well as the saved draft. A focused input field can otherwise
     // retain text or deliver a pending edit to the newly selected pane.
@@ -930,11 +934,25 @@ internal fun InputPanel(
             }
         }
     }
+    val agent = when {
+        isCodex -> Agent.CODEX
+        else -> Agent.from(program) ?: Agent.CLAUDE.takeIf { isClaude && program.isBlank() }
+    }
+    var started by remember(agent) { mutableStateOf(pane != null && agent != null && model.startedAgents[pane] == agent.name) }
+    fun markStarted() {
+        started = true
+        if (pane != null && agent != null) model.startedAgents[pane] = agent.name
+    }
+    val conversation by remember(info) { derivedStateOf { info.value.hasConversation } }
+    LaunchedEffect(agent, working, hasActivity, conversation) {
+        if (agent != null && (working || hasActivity || conversation)) markStarted()
+    }
     val ready = waiting == null
     /** Paste [text] and press Enter, unless a menu would take that Enter as its answer. True if it was sent. */
     fun send(text: String): Boolean {
         if (!ready || (text.isNotEmpty() && menuOpen)) return false
         controls.submit(text)
+        if (text.isNotBlank() && !text.trimStart().startsWith("/") && !menuOpen) markStarted()
         effortSetBy(text)?.let { level ->
             lastEffort = level
             if (pane != null) model.efforts[pane] = level
@@ -1020,8 +1038,47 @@ internal fun InputPanel(
         val keyOrder by model.settings.keyOrder.flow.collectAsState()
         val keys = remember(hiddenKeys, keyOrder) { model.settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS) }
         val adaptive by model.settings.agentKeys.flow.collectAsState()
+        var picker by remember(controls, agent, ready, working, adaptive) { mutableStateOf<Boolean?>(null) }
+        val actions: (@Composable () -> Unit)? = if (agent == null || !adaptive || shell || (agent == Agent.AMP && started)) null else {
+            {
+                val screen = info.value
+                AgentButtons(
+                    agent,
+                    model = screen.footerModel.takeIf { agent == Agent.CODEX || agent == Agent.CLAUDE },
+                    effort = when (agent) {
+                        Agent.CLAUDE -> screen.claudeEffort
+                        Agent.CODEX -> screen.codexEffort
+                        else -> null
+                    },
+                    enabled = ready && !working && agent.canOpen(screen),
+                ) { effort ->
+                    if (ready && !working && agent.canOpen(info.value)) {
+                        keypad.close()
+                        allCommands = false
+                        if (agent.needsModelName && !effort) picker = false
+                        else {
+                            if (agent.nativePicker(effort)) picker = effort
+                            controls.openSettings(agent, effort)
+                        }
+                    }
+                }
+            }
+        }
+        if (agent != null) picker?.let { effort ->
+            if (agent.needsModelName) {
+                ModelNameDialog(agent, onApply = { command ->
+                    if (ready && !working && agent.canOpen(info.value)) {
+                        controls.modifiers.clear()
+                        controls.submit(command)
+                    }
+                    picker = null
+                }, onDismiss = { picker = null })
+            } else key(controls, agent) { AgentSelector(agent, effort, info, controls) { picker = null } }
+        }
         KeyBar(
-            controls, directTyping, onPaste, onToggleTyping,
+            agentActions = actions,
+            showActions = !started,
+            controls = controls, directTyping = directTyping, onPaste = onPaste, onToggleTyping = onToggleTyping,
             profile = when {
                 !adaptive || shell -> KeyProfile.TERMINAL
                 isCodex -> KeyProfile.CODEX

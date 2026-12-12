@@ -99,6 +99,8 @@ rather than guessing from the screen:
 
 ## Terminal shortcuts
 
+Use **Model** and **Effort** before the first message, then find them in **More keys**. Supported Codex, Claude Code, OpenCode and Gemini CLI menus open as native pickers. Choose **Use terminal** for manual control.
+
 Tap **Questions** in Codex to send Alt+Up. On compact screens the key reads **Alt↑**.
 Use the arrows to highlight an answer and Enter to choose it. In Claude Code, **Mode** sends Shift+Tab.
 Open the grid for sticky modifiers, cursor movement and paste. In a Claude pane, the grid also opens **Show controls** for mode, effort and slash commands.

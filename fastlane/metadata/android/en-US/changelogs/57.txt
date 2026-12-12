@@ -1,0 +1,3 @@
+Choose a model and adjust reasoning effort before your first message. After that, open More keys to change settings without losing your draft.
+
+Native pickers show the choices available in supported Codex, Claude Code, OpenCode and Gemini CLI sessions. Other supported agents get shortcuts tailored to their controls.
