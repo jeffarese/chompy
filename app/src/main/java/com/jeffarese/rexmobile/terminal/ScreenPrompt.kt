@@ -387,12 +387,8 @@ object ScreenReader {
         val picker = agentPicker(lines, style)
         val model = footerModel(bottom, lines)
         val input = rows.indexOfLast { it.text.trimStart().startsWith("›") }
-        val codexBusy = picker == null && input in maxOf(0, end - 5)..end && rows[input].text.let { text ->
-            (text.indexOf('›') + 1 until text.length).any { i ->
-                !text[i].isWhitespace() && (style == null ||
-                    TextStyle.decodeEffect(style(input, i)) and TextStyle.CHARACTER_ATTRIBUTE_DIM == 0)
-            }
-        }
+        val codexBusy = picker == null && input in maxOf(0, end - 5)..end &&
+            codexHasInput(rows[input].text, input, style)
         val lastPrompt = box?.first ?: input
         val conversation = lastPrompt > 0 && rows.take(lastPrompt).any { row ->
             val t = row.text.trimStart()
@@ -413,6 +409,27 @@ object ScreenReader {
             survey = box?.let { surveyOf(rows, fyi?.screenRow ?: it.first, style) },
             detectedCommands = CommandDetector.findCommands(if (box == null) lines else lines.subList(0, box.first), columns),
         )
+    }
+
+    /**
+     * Codex animates colored, single-dot Braille cells around the dim placeholder in an
+     * empty composer. Ignore those cells only while the hint is on screen. Typed Braille,
+     * the literal hint typed by a user, and text without styling are all real input.
+     */
+    private fun codexHasInput(text: String, row: Int, style: ((Int, Int) -> Long)?): Boolean {
+        var hint = false
+        var dots = false
+        for (i in text.indexOf('›') + 1 until text.length) {
+            val c = text[i]
+            if (c.isWhitespace()) continue
+            val cell = style?.invoke(row, i) ?: return true
+            when {
+                TextStyle.decodeEffect(cell) and TextStyle.CHARACTER_ATTRIBUTE_DIM != 0 -> hint = true
+                c in "⠁⠂⠄⠈⠐⠠⡀⢀" && TextStyle.decodeForeColor(cell) != TextStyle.COLOR_INDEX_FOREGROUND -> dots = true
+                else -> return true
+            }
+        }
+        return dots && !hint
     }
 
     /**

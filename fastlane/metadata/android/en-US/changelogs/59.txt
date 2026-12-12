@@ -1,0 +1,3 @@
+Fixed an issue where Codex’s animated dots could lock Model and Effort even when the prompt was empty. These controls are available again as soon as Codex is ready.
+
+After your first message, open More keys. Tap − or + to adjust Codex effort during a reply, or choose a model once the reply finishes.
