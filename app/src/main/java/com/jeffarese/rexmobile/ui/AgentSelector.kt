@@ -29,35 +29,75 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 internal fun AgentButtons(
-    agent: Agent, model: String?, effort: String?, enabled: Boolean, onOpen: (Boolean) -> Unit,
+    agent: Agent, model: String?, effort: String?, access: AgentAccess,
+    onStep: ((Boolean) -> Unit)? = null, onOpen: (Boolean) -> Unit,
 ) {
     val tint = Rex.palette.readable(Rex.accent)
+    val level = effort?.replaceFirstChar(Char::uppercase)
+    val stepper = agent == Agent.CODEX && onStep != null
+    val shape = RoundedCornerShape(12.dp)
     Row(Modifier.fillMaxWidth().padding(horizontal = 7.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         @Composable
         fun RowScope.action(label: String, value: String?, isEffort: Boolean) {
-            val shape = RoundedCornerShape(12.dp)
+            val cycle = agent == Agent.AMP || isEffort && agent in listOf(Agent.OPENCODE, Agent.PI, Agent.OMP)
             Row(
-                Modifier.weight(if (isEffort) 1f else 1.35f).height(50.dp).padding(vertical = 3.dp)
+                Modifier.weight(if (isEffort || stepper) 1f else 1.35f).height(50.dp).padding(vertical = 2.dp)
                     .clip(shape).background(Rex.keyBg).border(0.5.dp, Rex.divider, shape)
-                    .clickable(enabled, role = Role.Button) { onOpen(isEffort) }.padding(horizontal = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .clickable(access.canSelect, role = Role.Button) { onOpen(isEffort) }.padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (isEffort && value != null) EffortMeter(value, Modifier.size(20.dp, 15.dp))
-                else if (isEffort) Icon(Icons.Outlined.SignalCellularAlt, null, Modifier.size(19.dp), tint = if (enabled) tint else Rex.textFaint)
-                else ProgramIcon(agent.name.lowercase(), size = 20.dp)
-                Column(Modifier.weight(1f)) {
-                    if (value != null) Text(label, color = Rex.textDim, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1)
-                    Text(value ?: label, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (enabled) Rex.text else Rex.textDim)
+                when {
+                    !access.canSelect -> Icon(Icons.Outlined.Lock, null, Modifier.size(16.dp), tint = Rex.textDim)
+                    isEffort && value != null -> EffortMeter(value, Modifier.size(20.dp, 15.dp))
+                    isEffort -> Icon(Icons.Outlined.SignalCellularAlt, null, Modifier.size(19.dp), tint = tint)
+                    !stepper -> ProgramIcon(agent.name.lowercase(), size = 20.dp)
                 }
-                Icon(if (agent == Agent.AMP || isEffort && agent in listOf(Agent.OPENCODE, Agent.PI, Agent.OMP)) Icons.Outlined.Refresh else Icons.Outlined.ExpandMore,
+                Column(Modifier.weight(1f)) {
+                    if (value != null || !access.canSelect) Text(label, color = Rex.textDim, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1)
+                    Text(access.reason ?: value ?: label, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (access.canSelect) Rex.text else Rex.textDim)
+                }
+                if (access.canSelect) Icon(if (cycle) Icons.Outlined.Refresh else Icons.Outlined.ExpandMore,
                     null, Modifier.size(17.dp), tint = Rex.textDim)
             }
         }
         action(agent.modelLabel, model, false)
-        agent.effort?.let { action(it, effort?.replaceFirstChar(Char::uppercase), true) }
+        if (stepper) {
+            val haptics = rememberViewHaptics()
+            Row(
+                Modifier.weight(1.48f).height(50.dp).padding(vertical = 2.dp)
+                    .clip(shape).background(Rex.keyBg).border(0.5.dp, Rex.divider, shape),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                @Composable fun step(higher: Boolean) {
+                    IconButton(
+                        onClick = { haptics.keyTap(); onStep(higher) }, enabled = access.canStep,
+                        modifier = Modifier.width(48.dp).fillMaxHeight(),
+                    ) {
+                        Icon(if (higher) Icons.Outlined.Add else Icons.Outlined.Remove,
+                            if (higher) "Increase effort" else "Decrease effort",
+                            Modifier.size(21.dp), tint = if (access.canStep) tint else Rex.textFaint)
+                    }
+                }
+                step(false)
+                Column(
+                    Modifier.weight(1f).fillMaxHeight().clickable(access.canSelect, role = Role.Button) { onOpen(true) },
+                    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    if (level != null) Text("Effort", color = Rex.textDim, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1)
+                    Text(level ?: "Effort", color = if (access.canSelect || access.canStep) Rex.text else Rex.textDim,
+                        fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                }
+                step(true)
+            }
+        } else agent.effort?.let { action(it, level, true) }
     }
 }
+
+/** A cancelled Material transition can leave a visible sheet in Hidden indefinitely. */
+internal suspend fun awaitPickerEntrance(expanded: () -> Boolean): Boolean =
+    withTimeoutOrNull(900L) { snapshotFlow(expanded).first { it } } ?: false
 
 /** Only drive a menu we opened. Each transition waits for a new frame from the same pane. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,13 +107,17 @@ internal fun AgentSelector(
     onClose: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    // Changing the height during Material's entrance animation can leave its expanded
-    // anchor at the loading height. Reveal live rows only after the sheet has settled.
+    // Keep the loading layout stable while Material computes its expanded anchor.
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(sheet) {
-        snapshotFlow { sheet.currentValue }.first { it == SheetValue.Expanded }
+        val settled = awaitPickerEntrance { sheet.currentValue == SheetValue.Expanded }
         entered = true
+        if (!settled) {
+            // Re-anchor after the rows have been measured. Never re-send the CLI shortcut.
+            withFrameNanos { }
+            if (!sheet.isVisible) sheet.expand()
+        }
     }
     val menu = if (entered) info.value.picker?.takeIf(agent::accepts) else null
     var busy by remember { mutableStateOf(true) }
@@ -195,8 +239,8 @@ internal fun AgentSelector(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Rex.accent)
-            else HorizontalDivider(color = Rex.divider)
+            if (busy || !entered) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Rex.accent)
+            else HorizontalDivider(thickness = 2.dp, color = Rex.divider)
             Spacer(Modifier.height(8.dp))
             if (menu != null) {
                 if (menu.page == Page.ADVANCED) Text("Uses your limits faster", color = Rex.error, fontSize = 14.sp)

@@ -7,6 +7,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.jeffarese.rexmobile.terminal.ScreenInfo
 import com.jeffarese.rexmobile.terminal.ScreenReader
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -25,6 +27,28 @@ class AgentSelectorTest {
         "  2. Second", "enter select · esc back"), 0)
     private val levels = ScreenReader.read(listOf("Select Reasoning Level for First", "› 1. Low (current)",
         "  2. High", "enter default · s session · esc back"), 0)
+
+    @Test fun anInterruptedAnimationCannotBlockTheMenu() = runBlocking {
+        withTimeout(3_000L) {
+            assertTrue(awaitPickerEntrance { true })
+            assertFalse(awaitPickerEntrance { false })
+        }
+    }
+
+    @Test fun choicesArrivingDuringTheSlideInAreVisibleWithoutReopening() {
+        rule.mainClock.autoAdvance = false
+        try {
+            rule.setContent { RexTheme { AgentSelector(Agent.CODEX, false, screen, controls) {} } }
+            rule.mainClock.advanceTimeBy(64)
+            rule.runOnUiThread { screen.value = models }
+            rule.mainClock.advanceTimeBy(1500)
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        rule.onNodeWithText("Second").assertIsDisplayed().assertIsEnabled()
+        rule.onNodeWithText("Reading available choices…").assertDoesNotExist()
+        rule.runOnIdle { assertTrue(sink.sent.isEmpty()) }
+    }
 
     @Test fun effortShortcutWaitsForCurrentAndChecksFocusBeforeApplying() {
         var closed = false
@@ -72,13 +96,44 @@ class AgentSelectorTest {
         rule.runOnIdle { assertEquals(listOf("s"), sink.sent); screen.value = ScreenInfo() }
     }
 
+    @Test fun liveEffortUsesOnlyShiftArrowsAndModelUnlocksAfterTheReply() {
+        val busy = mutableStateOf(true)
+        val blocked = mutableStateOf(false)
+        rule.setContent {
+            RexTheme {
+                val access = Agent.CODEX.controls(ScreenInfo(hasConversation = true), true, busy.value, blocked.value)
+                AgentButtons(Agent.CODEX, "GPT-6.3-Astra", "medium", access, controls::stepCodexEffort) {
+                    controls.openSettings(Agent.CODEX, it)
+                }
+            }
+        }
+        rule.onNodeWithText("After reply").assertIsNotEnabled()
+        rule.onNodeWithText("Medium").assertIsNotEnabled()
+        rule.runOnIdle { sink.sent.clear(); controls.modifiers.apply { ctrl = true; alt = true } }
+        rule.onNodeWithContentDescription("Increase effort").assertIsEnabled().performClick()
+        rule.onNodeWithContentDescription("Decrease effort").assertIsEnabled().performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("shift+${KeyEvent.KEYCODE_DPAD_UP}", "shift+${KeyEvent.KEYCODE_DPAD_DOWN}"), sink.sent)
+            assertFalse(controls.modifiers.armed)
+            busy.value = false
+        }
+        rule.onNodeWithText("GPT-6.3-Astra").assertIsEnabled().performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("paste /model", KeyEvent.KEYCODE_ENTER.toString()), sink.sent.takeLast(2))
+            blocked.value = true
+        }
+        rule.onNodeWithContentDescription("Increase effort").assertIsNotEnabled()
+        rule.onNodeWithContentDescription("Decrease effort").assertIsNotEnabled()
+        rule.onNodeWithText("Answer first").assertIsNotEnabled()
+    }
+
     @Test fun afterFirstTurnTheSameActionsAreInMoreKeys() {
         val started = mutableStateOf(false)
         rule.setContent {
             RexTheme {
                 KeyBar(controls, false, {}, {}, profile = KeyProfile.CODEX,
                     showActions = !started.value,
-                    agentActions = { AgentButtons(Agent.CODEX, null, null, true) { controls.openSettings(Agent.CODEX, it) } })
+                    agentActions = { AgentButtons(Agent.CODEX, null, null, AgentAccess(null, true)) { controls.openSettings(Agent.CODEX, it) } })
             }
         }
         rule.onNodeWithText("Model").assertIsDisplayed()

@@ -78,6 +78,40 @@ class AgentActionsTest {
         assertTrue(fresh.copy(turn = 1).hasAgentTurn)
     }
 
+    @Test fun onlyCodexHasLiveEffortKeysAndAnIdleConversationCanStillSwitchModels() {
+        val idle = ScreenInfo(hasConversation = true)
+        val busy = idle.copy(interruptible = true, codexInputBusy = true)
+        for (agent in Agent.entries) {
+            assertTrue(agent.controls(idle, ready = true, working = false, blocked = false).canSelect)
+            for (access in listOf(agent.controls(busy, true, false, false), agent.controls(idle, true, true, false))) {
+                assertFalse(access.canSelect)
+                assertEquals("After reply", access.reason)
+                assertEquals(agent == Agent.CODEX, access.canStep)
+            }
+        }
+        val typing = Agent.CODEX.controls(idle.copy(codexInputBusy = true), true, false, false)
+        assertFalse(typing.canSelect)
+        assertTrue(typing.canStep)
+    }
+
+    @Test fun questionsMenusAndDisconnectedPanesNeverReceiveEffortShortcuts() {
+        val agent = Agent.CODEX
+        val info = ScreenInfo(interruptible = true)
+        val question = ScreenReader.read(listOf("Continue? [y/N]"), 0)
+        val picker = ScreenReader.read(listOf("Select Model and Effort", "› 1. First (current)",
+            "  2. Second", "enter select · esc back"), 0)
+        assertNotNull(picker.picker)
+        val reopen = agent.controls(picker, true, false, false)
+        assertTrue(reopen.canSelect)
+        assertFalse(reopen.canStep)
+        for (access in listOf(agent.controls(info, false, true, false),
+            agent.controls(info, true, true, true), agent.controls(question, true, false, false),
+            Agent.CLAUDE.controls(picker, true, false, false))) {
+            assertFalse(access.canStep)
+            assertFalse(access.canSelect)
+        }
+    }
+
     @Test fun movementAloneNeverSubmits() {
         controls.modifiers.ctrl = true
         controls.movePicker(-2)

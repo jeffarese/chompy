@@ -40,6 +40,25 @@ internal enum class Agent(val title: String, val effort: String? = null, val mod
             info.survey == null && (this == CLAUDE || info.claudeInput.isNullOrEmpty()) &&
             (this != CODEX || !info.codexInputBusy)
 
+    /** A local composer draft is independent of the remote terminal's input. */
+    fun controls(info: ScreenInfo, ready: Boolean, working: Boolean, blocked: Boolean): AgentAccess {
+        val waiting = blocked || info.survey != null || info.prompt != null
+        val reason = when {
+            !ready -> "Connecting"
+            working || info.interruptible -> "After reply"
+            blocked -> "Answer first"
+            info.picker?.let(::accepts) == true -> null // Reopen the sheet over an existing CLI menu.
+            waiting -> "Answer first"
+            info.picker != null -> "Menu open"
+            !canOpen(info) -> "Input in use"
+            else -> null
+        }
+        // Codex handles Shift+Up/Down directly, even with text in its editor. A question
+        // or a selector can consume the same keys, so keep both buttons inert there.
+        val step = this == CODEX && ready && !waiting && info.picker == null && info.claudeInput == null
+        return AgentAccess(reason, step)
+    }
+
     companion object {
         fun from(program: String) = when (program) {
             "codex", "codex-cli" -> CODEX
@@ -58,6 +77,15 @@ internal enum class Agent(val title: String, val effort: String? = null, val mod
             else -> null
         }
     }
+}
+
+internal data class AgentAccess(val reason: String?, val canStep: Boolean) {
+    val canSelect get() = reason == null
+}
+
+internal fun TerminalControls.stepCodexEffort(higher: Boolean) {
+    modifiers.clear()
+    key(if (higher) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN, shift = true)
 }
 
 internal fun TerminalControls.openSettings(agent: Agent, effort: Boolean) {

@@ -647,6 +647,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
             isCodex = isCodex,
             program = program,
             hasActivity = meta?.hasAgentTurn == true,
+            agentBlocked = status?.state == "blocked",
             working = working,
             directTyping = directTyping,
             hint = when {
@@ -894,6 +895,7 @@ internal fun InputPanel(
     isCodex: Boolean = false,
     program: String = "",
     hasActivity: Boolean = false,
+    agentBlocked: Boolean = false,
 ) = key(pane) {
     // Recreate the editor as well as the saved draft. A focused input field can otherwise
     // retain text or deliver a pending edit to the newly selected pane.
@@ -1038,7 +1040,7 @@ internal fun InputPanel(
         val keyOrder by model.settings.keyOrder.flow.collectAsState()
         val keys = remember(hiddenKeys, keyOrder) { model.settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS) }
         val adaptive by model.settings.agentKeys.flow.collectAsState()
-        var picker by remember(controls, agent, ready, working, adaptive) { mutableStateOf<Boolean?>(null) }
+        var picker by remember(controls, agent, ready, working, agentBlocked, adaptive) { mutableStateOf<Boolean?>(null) }
         val actions: (@Composable () -> Unit)? = if (agent == null || !adaptive || shell || (agent == Agent.AMP && started)) null else {
             {
                 val screen = info.value
@@ -1050,12 +1052,19 @@ internal fun InputPanel(
                         Agent.CODEX -> screen.codexEffort
                         else -> null
                     },
-                    enabled = ready && !working && agent.canOpen(screen),
+                    access = agent.controls(screen, ready, working, agentBlocked),
+                    onStep = if (agent == Agent.CODEX && started) { higher ->
+                        if (agent.controls(info.value, ready, working, agentBlocked).canStep) {
+                            controls.stepCodexEffort(higher)
+                        }
+                    } else null,
                 ) { effort ->
-                    if (ready && !working && agent.canOpen(info.value)) {
+                    val current = info.value
+                    if (agent.controls(current, ready, working, agentBlocked).canSelect) {
                         keypad.close()
                         allCommands = false
-                        if (agent.needsModelName && !effort) picker = false
+                        if (current.picker != null) picker = effort
+                        else if (agent.needsModelName && !effort) picker = false
                         else {
                             if (agent.nativePicker(effort)) picker = effort
                             controls.openSettings(agent, effort)
@@ -1067,7 +1076,7 @@ internal fun InputPanel(
         if (agent != null) picker?.let { effort ->
             if (agent.needsModelName) {
                 ModelNameDialog(agent, onApply = { command ->
-                    if (ready && !working && agent.canOpen(info.value)) {
+                    if (agent.controls(info.value, ready, working, agentBlocked).canSelect && info.value.picker == null) {
                         controls.modifiers.clear()
                         controls.submit(command)
                     }

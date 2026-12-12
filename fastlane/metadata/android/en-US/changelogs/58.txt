@@ -1,0 +1,5 @@
+Choose a model and reasoning effort before the first message, then find those controls in More keys.
+
+In Codex, tap − or + to adjust effort during a reply. Model shows when it will be available again. Your draft stays in place.
+
+Fixed a picker that could get stuck while opening.
