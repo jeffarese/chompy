@@ -1,8 +1,10 @@
 package com.jeffarese.rexmobile.ui
 
+import com.jeffarese.rexmobile.model.BlockMeta
 import com.jeffarese.rexmobile.model.ConnStatus
 import com.jeffarese.rexmobile.model.HostState
 import com.jeffarese.rexmobile.model.PaneId
+import com.jeffarese.rexmobile.rex.WindowView
 import com.jeffarese.rexmobile.model.HostConnection
 
 /** Local metadata only. Never search a draft, the terminal contents, or a connection address here. */
@@ -81,4 +83,30 @@ internal fun paneRows(hostId: String, hostLabel: String, state: HostState): List
 internal fun recentRows(rows: List<PaneRow>, recent: List<PaneId>): List<PaneRow> {
     val live = rows.associateBy { it.id }
     return recent.mapNotNull(live::get).take(4)
+}
+
+/** Capture exactly the pane the row names, even if desktop focus changes before navigation. */
+internal fun WindowView.listTarget(hostId: String, sessionId: String, metas: Map<String, BlockMeta>): Target =
+    Target(hostId, sessionId, windowId, representativeBlock(this, metas))
+
+/**
+ * A launch can return before the host announces the new window. The host can also move
+ * a terminal between sessions and replace its temporary tab ID. Only the terminal
+ * ID is stable across both changes. A missing target must never borrow a neighbour.
+ */
+internal fun Target.resolveIn(host: String, state: HostState): Target? {
+    if (host != hostId) return null
+    val windows = state.views[sessionId]?.windows.orEmpty()
+    val expected = windows.firstOrNull { it.windowId == windowId }
+    val id = blockId ?: return expected?.let(::shownBlock)?.let { copy(blockId = it) }
+    fun WindowView.containsPane() = terminalBlocks.any { it.blockId == id }
+
+    if (expected?.containsPane() == true) return this
+    windows.firstOrNull { it.containsPane() }?.let { return copy(windowId = it.windowId) }
+    for ((sid, view) in state.views) {
+        if (sid == sessionId) continue
+        val moved = view.windows.orEmpty().firstOrNull { it.containsPane() } ?: continue
+        return copy(sessionId = sid, windowId = moved.windowId)
+    }
+    return null
 }

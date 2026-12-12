@@ -173,10 +173,12 @@ class MainActivity : ComponentActivity() {
                     // A double tap would push the same screen twice, so the first Back seemed to do nothing; a tap
                     // landing while the last move is still on its way (or sliding in) is as unmeant.
                     if (s == stack.last() || nav.isRunning || nav.currentState != stack.last()) return
+                    paneRequest = null
                     back = false
                     stack = stack + s
                 }
                 fun pop() {
+                    paneRequest = null
                     back = true
                     if (stack.size > 1) stack = stack.dropLast(1)
                 }
@@ -246,6 +248,7 @@ class MainActivity : ComponentActivity() {
                                 TerminalScreen(model, s.target, onBack = ::pop, onSwitch = { next ->
                                     // Replace this screen so Back always returns to the same Home view.
                                     if (stack.lastOrNull() == s) {
+                                        paneRequest = null
                                         back = false
                                         stack = stack.dropLast(1) + Screen.Terminal(next)
                                     }
@@ -254,12 +257,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     AlertBanner(model, onOpen = { target ->
+                        paneRequest = null
                         back = false
                         stack = listOf(Screen.Home, Screen.Terminal(target))
                     })
                     paneRequest?.let { request ->
                         LaunchedEffect(request) {
                             val target = model.paneTarget(request.hostId, request.sessionId, request.blockId)
+                            if (paneRequest != request) return@LaunchedEffect
                             if (target != null) {
                                 back = false
                                 stack = listOf(Screen.Home, Screen.Terminal(target))

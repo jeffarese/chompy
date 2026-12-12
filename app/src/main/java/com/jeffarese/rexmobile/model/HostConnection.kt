@@ -478,6 +478,14 @@ class HostConnection(
         changes[bid] = fn(changes[bid] ?: Changes())
     }
 
+    fun refreshSession(sessionId: String) {
+        scope.launch(serial) {
+            val current = conn
+            if (current?.isOpen == true) fetchView(current, sessionId, 0)
+            else ensureAlive(force = true)
+        }
+    }
+
     /**
      * Read a session's view again until it is at [revision] or later, as a change announced while a
      * read is on its way may have come too late for it.

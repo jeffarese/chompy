@@ -87,9 +87,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -172,19 +174,25 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
         return
     }
     val state by conn.state.collectAsState()
-    val sid = target.sessionId
-    val view = state.views[sid]
-    var windowId by rememberSaveable { mutableStateOf(target.windowId) }
-    val windows = view?.windows.orEmpty()
-    val win = windows.firstOrNull { it.windowId == windowId } ?: windows.firstOrNull()
-    var chosenBlock by rememberSaveable(win?.windowId) {
-        mutableStateOf(if (win?.windowId == target.windowId) target.blockId else null)
+    var requested by rememberSaveable(target, stateSaver = targetSaver) { mutableStateOf(target) }
+    // Before the first connection a window-only request can show the normal offline
+    // controls. There is no terminal to attach to and input remains disabled.
+    val selected = requested.resolveIn(conn.id, state)
+        ?: requested.takeIf { it.blockId == null && state.status != ConnStatus.ONLINE && state.views.isEmpty() }
+    if (selected == null) {
+        // No viewport, keyboard or composer belongs to this request until its own pane exists.
+        key(conn, requested) {
+            PendingTerminal(conn.config.label, onBack) { conn.refreshSession(requested.sessionId) }
+        }
+        return
     }
-    val blockIds = win?.terminalBlocks?.map { it.blockId }.orEmpty()
-    val blockId = chosenBlock?.takeIf { it in blockIds } ?: win?.let(::shownBlock)
-
-    val sessionGone = view == null && state.status == ConnStatus.ONLINE && state.sessions.none { it.sessionId == sid }
-    LaunchedEffect(sessionGone) { if (sessionGone) onBack() }
+    // Pin the first real pane of a window-only response. Later desktop focus changes are unrelated.
+    if (selected != requested) SideEffect { requested = selected }
+    val sid = selected.sessionId
+    val view = state.views[sid]
+    val windows = view?.windows.orEmpty()
+    val win = windows.firstOrNull { it.windowId == selected.windowId }
+    val blockId = selected.blockId
 
     val settings = model.settings
     val phoneMode by settings.phoneMode.flow.collectAsState()
@@ -224,6 +232,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
     /** Asks the host for a tab or a split, saying what is on its way, and why if it didn't come. */
     fun <T : Any> open(working: String, what: String, call: suspend () -> T?, then: (T) -> Unit = {}) {
         if (opening != null) return
+        val origin = requested
         opening = working
         scope.launch {
             val made = try {
@@ -231,10 +240,11 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
             } finally {
                 opening = null
             }
-            made?.let(then)
+            // A late creation reply must not undo a more recent tab or pane selection.
+            if (requested == origin) made?.let(then)
         }
     }
-    fun newTab() = open("Opening a tab…", "open a tab", { conn.newWindow(sid) }) { windowId = it }
+    fun newTab() = open("Opening a tab…", "open a tab", { conn.newWindow(sid) }) { requested = Target(conn.id, sid, it, null) }
 
     val viewport = remember {
         TerminalViewport(context, RexFonts.terminal(context)).apply {
@@ -243,15 +253,15 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
         }
     }
 
-    val terminal = remember(conn, blockId) { blockId?.let { model.terminal(conn, sid, it) } }
+    val terminal = remember(conn, sid, blockId) { blockId?.let { model.terminal(conn, sid, it) } }
     // Photos and files from the paper clip go to this pane's machine, which types their paths into it.
-    val attachments = remember(conn, blockId) {
+    val attachments = remember(conn, sid, blockId) {
         blockId?.let { bid ->
             Attachments(context, scope, FileUpload.toTerminal(model.http, conn.config.url, sid, bid))
         }
     }
     // The pane's machine's files, for the file browser; its connection opens on first use.
-    val remoteFiles = remember(conn, blockId) { blockId?.let { bid -> RemoteFiles(model.http, conn.config.url, sid, bid) } }
+    val remoteFiles = remember(conn, sid, blockId) { blockId?.let { bid -> RemoteFiles(model.http, conn.config.url, sid, bid) } }
     DisposableEffect(remoteFiles) { onDispose { remoteFiles?.close() } }
     DisposableEffect(terminal) {
         if (terminal != null) {
@@ -531,10 +541,13 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
 
         // Tabs
         if (windows.isNotEmpty() && !imeVisible && !collapsed) {
-            WindowTabs(windows, win?.windowId, state.blocks, onSelect = { windowId = it }, adding = opening != null, onAdd = ::newTab)
+            WindowTabs(
+                windows, selected, state.blocks, onSelect = { requested = it },
+                adding = opening != null, onAdd = ::newTab,
+            )
         }
         if (win != null && win.blocks.size > 1 && !imeVisible && !collapsed) {
-            PaneStrip(win, blockId, state.blocks) { chosenBlock = it }
+            PaneStrip(win, blockId, state.blocks) { requested = selected.copy(blockId = it) }
         }
 
         // Terminal
@@ -684,8 +697,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
                     match.target == target -> {
                         // This screen may have moved to another tab since its original navigation.
                         switching = false
-                        windowId = target.windowId
-                        chosenBlock = target.blockId
+                        requested = match.target
                     }
                     else -> {
                         switching = false
@@ -833,6 +845,51 @@ private const val RECONNECT_OVERLAY_DELAY_MS = 1_200L
 /** Whether the screen on show is out of date because its host or stream is reconnecting. */
 internal fun screenFaded(host: ConnStatus, stream: StreamState?): Boolean =
     host != ConnStatus.ONLINE || stream == StreamState.RECONNECTING
+
+private val targetSaver = listSaver<Target, String>(
+    save = { listOfNotNull(it.hostId, it.sessionId, it.windowId, it.blockId) },
+    restore = { Target(it[0], it[1], it[2], it.getOrNull(3)) },
+)
+
+@Composable
+private fun PendingTerminal(host: String, onBack: () -> Unit, refresh: () -> Unit) {
+    var attempt by remember { mutableIntStateOf(0) }
+    var slow by remember(attempt) { mutableStateOf(false) }
+    LaunchedEffect(attempt) {
+        // Usually the creation event follows the reply immediately. Request a fresh
+        // directory once if it was missed. Retrying never creates another terminal.
+        if (attempt == 0) delay(1_500)
+        refresh()
+        delay(6_000)
+        slow = true
+    }
+    Column(Modifier.fillMaxSize().background(Rex.bg).statusBarsPadding().navigationBarsPadding()) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = Rex.text)
+        }
+        Column(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            if (!slow) {
+                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp, color = Rex.accent)
+                Spacer(Modifier.height(16.dp))
+            }
+            Text(if (slow) "Terminal unavailable" else "Opening terminal…", color = Rex.text,
+                fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(if (slow) "This terminal may have closed or moved." else host,
+                color = Rex.textDim, fontSize = 14.sp)
+            if (slow) {
+                Row {
+                    TextButton(onClick = onBack) { Text("Back to Home", color = Rex.text) }
+                    TextButton(onClick = { attempt++ }) { Text("Refresh", color = Rex.accent) }
+                }
+            }
+        }
+    }
+}
 
 /** The terminal a tab opens to: its zoomed one, else its focused one, else its first. */
 internal fun shownBlock(w: WindowView): String? {
@@ -1544,15 +1601,15 @@ private fun visibleText(terminal: RemoteTerminal, topRow: Int): String {
 @Composable
 private fun WindowTabs(
     windows: List<WindowView>,
-    selected: String?,
+    selected: Target,
     metas: Map<String, BlockMeta>,
-    onSelect: (String) -> Unit,
+    onSelect: (Target) -> Unit,
     adding: Boolean,
     onAdd: () -> Unit,
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(selected) {
-        val i = windows.indexOfFirst { it.windowId == selected }
+    LaunchedEffect(selected.windowId) {
+        val i = windows.indexOfFirst { it.windowId == selected.windowId }
         if (i >= 0) listState.animateScrollToItem(i)
     }
     LazyRow(
@@ -1563,16 +1620,16 @@ private fun WindowTabs(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         items(windows, key = { it.windowId }) { w ->
-            val bid = representativeBlock(w, metas)
-            val meta = bid?.let { metas[it] }
-            val isSel = w.windowId == selected
+            val isSel = w.windowId == selected.windowId
+            val tab = if (isSel) selected else w.listTarget(selected.hostId, selected.sessionId, metas)
+            val meta = tab.blockId?.let { metas[it] }
             val unseen = !isSel && w.blocks.any { metas[it.blockId]?.unseen == true }
             val st = meta?.status?.state
             val interaction = remember { MutableInteractionSource() }
             Row(
                 Modifier
                     .reaching(
-                        Modifier.selectable(isSel, interaction, indication = null, role = Role.Tab) { onSelect(w.windowId) }
+                        Modifier.selectable(isSel, interaction, indication = null, role = Role.Tab) { onSelect(tab) }
                             // What the dots after the title show, which screen readers can't see.
                             .semantics {
                                 when {

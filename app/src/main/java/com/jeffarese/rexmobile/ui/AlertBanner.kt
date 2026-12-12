@@ -116,9 +116,8 @@ fun AlertBanner(model: AppModel, onOpen: (Target) -> Unit) {
             alert, host?.config?.label, program,
             onClick = {
                 current = null
-                val view = host?.state?.value?.views?.get(alert.sessionId)
-                val win = view?.windows?.firstOrNull { w -> w.blocks.any { it.blockId == alert.blockId } }
-                if (win != null) onOpen(Target(alert.hostId, alert.sessionId, win.windowId, alert.blockId))
+                val requested = Target(alert.hostId, alert.sessionId, "", alert.blockId)
+                host?.let { requested.resolveIn(it.id, it.state.value) }?.let(onOpen)
             },
             modifier = Modifier.statusBarsPadding()
                 .semantics {

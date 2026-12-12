@@ -1380,7 +1380,7 @@ private fun WindowGroup(
                     w, metas, live = live, closing = isClosing, showPath = showPath,
                     modifier = Modifier.testTag("window:${w.windowId}").combinedClickable(
                         enabled = !isClosing,
-                        onClick = { onOpen(Target(conn.id, sessionId, w.windowId, null)) },
+                        onClick = { onOpen(w.listTarget(conn.id, sessionId, metas)) },
                         onLongClickLabel = "Close tab",
                         onLongClick = { menu = true },
                     ),
@@ -1862,7 +1862,7 @@ private fun MixedWindowGroup(
         items.forEachIndexed { i, (sid, w) ->
             WindowRow(
                 w, metas, live = live, closing = false, showPath = showPath,
-                modifier = Modifier.clickable { onOpen(Target(conn.id, sid, w.windowId, null)) },
+                modifier = Modifier.clickable { onOpen(w.listTarget(conn.id, sid, metas)) },
             )
             if (i < items.lastIndex) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
         }
@@ -1889,7 +1889,7 @@ private fun FlatItemsCard(
             WindowRow(
                 item.window, item.metas, live = !item.stale, closing = false,
                 showPath = showPath, extraSource = source,
-                modifier = Modifier.dimmed(item.stale).clickable { onOpen(Target(item.hostId, item.sessionId, item.window.windowId, null)) },
+                modifier = Modifier.dimmed(item.stale).clickable { onOpen(item.window.listTarget(item.hostId, item.sessionId, item.metas)) },
             )
             if (i < items.lastIndex) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
         }
@@ -1923,7 +1923,7 @@ private fun FlatItemRowCard(
         WindowRow(
             item.window, item.metas, live = !item.stale, closing = false,
             showPath = showPath, extraSource = source,
-            modifier = Modifier.clickable { onOpen(Target(item.hostId, item.sessionId, item.window.windowId, null)) },
+            modifier = Modifier.clickable { onOpen(item.window.listTarget(item.hostId, item.sessionId, item.metas)) },
         )
     }
 }

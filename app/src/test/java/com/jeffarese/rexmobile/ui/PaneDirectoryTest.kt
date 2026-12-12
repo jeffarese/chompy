@@ -11,6 +11,7 @@ import com.jeffarese.rexmobile.model.HostState
 import com.jeffarese.rexmobile.model.PaneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -53,5 +54,52 @@ class PaneDirectoryTest {
         assertFalse(recent.first().online)
         assertTrue(recent.last().online)
         assertTrue(recentRows(rows, emptyList()).isEmpty())
+    }
+
+    @Test fun delayedLaunchDoesNotBorrowTheFirstWindowOrAnUnrelatedFocusedPane() {
+        val state = splitState()
+        val request = Target("phone", "s", "term:new", "new")
+        assertNull(request.resolveIn("phone", state))
+        assertNull(request.copy(windowId = "w").resolveIn("phone", state))
+        assertNull(request.copy(blockId = null).resolveIn("phone", state))
+        assertNull(request.resolveIn("phone", HostState(status = ConnStatus.ONLINE)))
+        val created = WindowView("term:new", layers = listOf(Layer(blocks = listOf(BlockInfo("new")))))
+        val view = state.views.getValue("s")
+        val later = state.copy(views = mapOf("s" to view.copy(windows = view.windows.orEmpty() + created)))
+        assertEquals(request, request.resolveIn("phone", later))
+        assertEquals(request, request.copy(blockId = null).resolveIn("phone", later))
+    }
+
+    @Test fun launchFollowsTheReturnedAddressIntoItsActualSpaceAndSplit() {
+        val target = Target("studio", "outside", "term:right", "right")
+        val state = splitState()
+        val expected = Target("studio", "s", "w", "right")
+        assertEquals(expected, target.resolveIn("studio", state))
+        assertEquals(expected, target.copy(sessionId = "s").resolveIn("studio", state))
+        assertNull(target.resolveIn("different-host", state))
+        assertNull(target.copy(blockId = "laptop/right").resolveIn("studio", state))
+        assertNull(target.copy(blockId = null).resolveIn("studio", state))
+    }
+
+    @Test fun aRowOpensThePaneItNamesAndStaysThereWhenDesktopFocusChanges() {
+        val state = splitState()
+        val window = state.views.getValue("s").windows!!.first()
+        val clicked = window.listTarget("a", "s", state.blocks)
+        assertEquals("right", clicked.blockId)
+        val changed = window.copy(zoomedBlockId = "left", focusedBlockId = "left")
+        val updated = state.copy(
+            views = mapOf("s" to SessionView(windows = listOf(changed))),
+            blocks = mapOf("left" to BlockMeta("s"), "right" to BlockMeta("s")),
+        )
+        assertEquals(clicked, clicked.resolveIn("a", updated))
+        assertEquals("left", changed.listTarget("a", "s", updated.blocks).blockId)
+    }
+
+    @Test fun aRemovedPaneNeverTurnsIntoItsSplitNeighbourOrAReusedTab() {
+        val clicked = Target("a", "s", "w", "right")
+        val remaining = WindowView("w", layers = listOf(Layer(blocks = listOf(BlockInfo("left")))))
+        val next = splitState().copy(views = mapOf("s" to SessionView(windows = listOf(remaining))))
+        assertNull(clicked.resolveIn("a", next))
+        assertEquals("left", clicked.copy(blockId = null).resolveIn("a", next)?.blockId)
     }
 }

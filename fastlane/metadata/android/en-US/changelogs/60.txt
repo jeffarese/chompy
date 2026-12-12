@@ -1,0 +1,3 @@
+Starting an agent now waits for the terminal you requested. If the host moves it into a different tab or space, the app follows it. A delayed launch can no longer open an unrelated conversation.
+
+Tapping an agent in a split tab opens the pane named on the card. Model and Effort stay available on empty Codex prompts.

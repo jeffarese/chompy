@@ -12,6 +12,7 @@ import com.jeffarese.rexmobile.WatchService
 import com.jeffarese.rexmobile.ui.Palette
 import com.jeffarese.rexmobile.ui.Rex
 import com.jeffarese.rexmobile.ui.Target
+import com.jeffarese.rexmobile.ui.resolveIn
 import com.jeffarese.rexmobile.ui.paletteOf
 import com.jeffarese.rexmobile.ui.programOf
 import android.os.VibrationEffect
@@ -309,10 +310,9 @@ class AppModel(
     suspend fun paneTarget(hostId: String, sessionId: String, blockId: String, timeoutMs: Long = 15_000): Target? {
         val host = connection(hostId) ?: return null
         host.connect()
+        val requested = Target(hostId, sessionId, "", blockId)
         return withTimeoutOrNull(timeoutMs) {
-            host.state.map { st -> st.views[sessionId]?.windows?.firstOrNull { w -> w.blocks.any { it.blockId == blockId } } }
-                .first { it != null }
-                ?.let { Target(hostId, sessionId, it.windowId, blockId) }
+            host.state.map { requested.resolveIn(host.id, it) }.first { it != null }
         }
     }
 
@@ -323,7 +323,7 @@ class AppModel(
     fun terminal(host: HostConnection, sessionId: String, blockId: String): RemoteTerminal {
         val key = PaneId(host.id, blockId)
         terminals[key]?.let { t ->
-            if (t.host === host) return t.also { if (it.paused && foreground) it.resume() }
+            if (t.host === host && t.sessionId == sessionId) return t.also { if (it.paused && foreground) it.resume() }
             terminals.remove(key)?.close()
         }
         val t = RemoteTerminal(host, sessionId, blockId, http)
