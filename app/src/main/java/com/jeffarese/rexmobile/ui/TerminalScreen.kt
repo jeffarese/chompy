@@ -561,9 +561,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit) {
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
             }
-            // Only a command still to run gets the pill: one already run (after a prompt, or an agent's
-            // tool call) stays in Copy command… without popping up over its own output.
-            val suggestedCommands by remember(info) { derivedStateOf { info.value.detectedCommands.filterNot { it.ran } } }
+            val suggestedCommands by remember(info) { derivedStateOf { info.value.detectedCommands } }
             val topCommand = suggestedCommands.firstOrNull()?.command
             LaunchedEffect(topCommand) {
                 if (topCommand != null && topCommand != dismissedCommand) dismissedCommand = null

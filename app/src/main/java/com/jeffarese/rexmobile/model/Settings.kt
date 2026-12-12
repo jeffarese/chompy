@@ -78,8 +78,7 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
     val terminalColorsFromTheme = bool(TERMINAL_COLORS_FROM_THEME, true)
 
     /**
-     * A pill over the terminal that copies the newest command an agent or a page suggests. The menu's
-     * Copy command… lists every command on screen either way.
+     * Show a shortcut for the latest suggested command. The menu remains available either way.
      */
     val commandCopyPill = bool(COMMAND_COPY_PILL, true)
 

@@ -386,7 +386,7 @@ object ScreenReader {
             claudeInput = box?.let { inputOf(rows, it, style) },
             fyi = fyi,
             survey = box?.let { surveyOf(rows, fyi?.screenRow ?: it.first, style) },
-            detectedCommands = CommandDetector.findCommands(lines, columns),
+            detectedCommands = CommandDetector.findCommands(if (box == null) lines else lines.subList(0, box.first), columns),
         )
     }
 

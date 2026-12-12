@@ -2,13 +2,12 @@ package com.jeffarese.rexmobile.terminal
 
 import com.jeffarese.rexmobile.ui.copyablePromptContext
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CommandDetectorTest {
     @Test
-    fun detectsPromptPrefixedCommandsNewestFirst() {
+    fun ignoresShellHistoryAndUserInput() {
         val lines = listOf(
             "jeff@studio:~/app\$ git status",
             "On branch main",
@@ -17,10 +16,7 @@ class CommandDetectorTest {
             "❯ ./gradlew :chompy:bundlePlay",
         )
         val cmds = CommandDetector.findCommands(lines, columns = 80).map { it.command }
-        assertEquals(
-            listOf("./gradlew :chompy:bundlePlay", "npm run build", "git status"),
-            cmds,
-        )
+        assertTrue(cmds.isEmpty())
     }
 
     @Test
@@ -38,18 +34,20 @@ class CommandDetectorTest {
     }
 
     @Test
-    fun detectsClaudeBashToolCallAndInlineBacktickCommands() {
+    fun offersOnlyTheRequestedInlineCommand() {
         val lines = listOf(
             "● Bash(docker compose up -d)",
             "To inspect logs, run `kubectl logs -f deploy/api` in your shell.",
         )
         val cmds = CommandDetector.findCommands(lines, columns = 80).map { it.command }
-        assertEquals(listOf("kubectl logs -f deploy/api", "docker compose up -d"), cmds)
+        assertEquals(listOf("kubectl logs -f deploy/api"), cmds)
     }
 
     @Test
-    fun detectsStandaloneAndEnvPrefixedCommands() {
+    fun detectsRequestedSequenceNewestFirst() {
         val lines = listOf(
+            "Please run these commands:",
+            "",
             "  JAVA_HOME=/opt/jdk ./gradlew test",
             "  sudo systemctl restart nginx",
             "  go test ./...",
@@ -83,6 +81,7 @@ class CommandDetectorTest {
     @Test
     fun rejectsPathsToFilesAndFolders() {
         val lines = listOf(
+            "Run these:",
             "/home/manu/.local/state/rex/uploads/3057237/b6e2ee4a/3861.png min order should be set - but don't see ui, can you fix? 400",
             "  ~/Downloads/IMG_20261211_125950.jpg",
             "  /Users/jeff/code/app/",
@@ -98,6 +97,7 @@ class CommandDetectorTest {
     @Test
     fun keepsPathsThatRun() {
         val lines = listOf(
+            "Run these:",
             "  ~/bin/deploy",
             "  /usr/local/bin/rex-sync",
             "  ./configure",
@@ -120,26 +120,110 @@ class CommandDetectorTest {
     }
 
     @Test
-    fun marksCommandsThatAlreadyRan() {
+    fun ignoresExamplesReportsToolOutputAndNegatedRequests() {
         val lines = listOf(
-            "$ curl -sS https://example.com/api/health | jq .",
-            "{ \"ok\": true }",
             "● Bash(docker compose up -d)",
-            "To follow the logs, run `docker compose logs -f api` in your shell.",
+            "⎿  Run `npm test`",
+            "• Ran git status",
+            "  npm run build",
+            "  ./gradlew test",
+            "  sudo systemctl restart nginx",
+            "I ran `git diff` and `npm test` passed.",
+            "I will run `npm install`.",
+            "Do not run `npm run reset`.",
+            "Don't run this:",
+            "git clean -fd",
+            "For example, run `npm ci`.",
+            "Run git status and paste the output here.",
+            "Example:",
             "```bash",
             "npm run migrate",
             "```",
+            "```text",
+            "Run `git log`",
+            "```",
+            "❯ Can you run `npm ci`?",
+            "› Please run `git push`",
         )
-        val byCommand = CommandDetector.findCommands(lines, columns = 80).associate { it.command to it.ran }
-        assertEquals(
-            mapOf(
-                "curl -sS https://example.com/api/health | jq ." to true,
-                "docker compose up -d" to true,
-                "docker compose logs -f api" to false,
-                "npm run migrate" to false,
-            ),
-            byCommand,
+        assertEquals(emptyList<DetectedCommand>(), CommandDetector.findCommands(lines))
+    }
+
+    @Test
+    fun scopesEachRequestToItsOwnCommandAndPreservesOrder() {
+        val lines = listOf(
+            "● Run `git status` to see why `npm test` failed.",
+            "Run this on your Mac:",
+            "```sh",
+            "$ brew install jq",
+            "```",
+            "npm run build",
+            "Could you please run `git status`?",
+            "• Now execute:",
+            "  ./gradlew test",
+            "  git diff",
         )
+        assertEquals(listOf("./gradlew test", "git status", "brew install jq"),
+            CommandDetector.findCommands(lines).map { it.command })
+    }
+
+    @Test
+    fun doesNotCarryInstructionsPastProseOrIntoCodeAndOutput() {
+        for (body in listOf(
+            listOf("Here's why:", "git push"),
+            listOf("", "", "git push"),
+            listOf("```kotlin", "git push", "```"),
+            listOf("```bash", "const x = 1", "git push", "```"),
+            listOf("```bash", "git push"),
+            listOf("● Bash(git push)"),
+            listOf("⎿  git push"),
+            listOf("❯ git push"),
+            listOf("~/Downloads/screenshot.png"),
+            listOf("git push " + '\\'),
+        )) {
+            assertTrue(body.toString(), CommandDetector.findCommands(listOf("Run:") + body).isEmpty())
+        }
+    }
+
+    @Test
+    fun handlesClaudeResponseMarkersButSkipsItsInputAndToolRows() {
+        val lines = listOf(
+            "❯ Run `git push`",
+            "⏺ Bash(git status)",
+            "  ⎿  Run `npm test`",
+            "⏺ Run this exact command:",
+            "  git diff",
+            "⏺ Please run `ls`",
+        )
+        assertEquals(listOf("ls", "git diff"), CommandDetector.findCommands(lines).map { it.command })
+    }
+
+    @Test
+    fun keepsBareCommandsAndDotArgumentsIntact() {
+        val lines = listOf("Run `pwd`", "Run git add .", "Run `make test` and then `go test`")
+        assertEquals(listOf("go test", "make test", "git add .", "pwd"),
+            CommandDetector.findCommands(lines).map { it.command })
+    }
+
+    @Test
+    fun handlesRenderedAndNumberedInstructions() {
+        val lines = listOf("1. Run npm ci", "2. Then run: npm test", "Ejecuta `git status`.")
+        assertEquals(listOf("git status", "npm test", "npm ci"),
+            CommandDetector.findCommands(lines).map { it.command })
+    }
+
+    @Test
+    fun ignoresInstructionsTypedInMultilineInputBox() {
+        val rule = "─".repeat(40)
+        val info = ScreenReader.read(listOf(rule, "❯ Look at this", "  Run `git push`", rule, ""), cursorRow = 2)
+        assertTrue(info.detectedCommands.isEmpty())
+    }
+
+    @Test
+    fun fileEditsAndTruncatedCommandsHaveNoCopyAction() {
+        assertEquals("", copyablePromptContext(listOf("Create file", "build.sh", "1 npm test")))
+        assertEquals("", copyablePromptContext(listOf("Edit file", "app.kt", "10 + val a = 1")))
+        assertEquals("", copyablePromptContext(listOf("Bash command", "npm run build", "…")))
+        assertEquals("", copyablePromptContext(listOf("Bash command")))
     }
 
     @Test

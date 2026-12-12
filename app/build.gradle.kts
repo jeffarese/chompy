@@ -39,8 +39,8 @@ android {
         applicationId = "com.jeffarese.chompy"
         minSdk = 26
         targetSdk = 36
-        versionCode = 53
-        versionName = "0.5.4"
+        versionCode = 54
+        versionName = "0.5.5"
         buildConfigField("String", "DEFAULT_HOSTS", "\"${defaultHosts.replace("\"", "")}\"")
         // Only release builds update themselves: others are signed with another key, so couldn't.
         buildConfigField("String", "UPDATE_REPO", "\"\"")

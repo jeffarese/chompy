@@ -1,0 +1,2 @@
+• Copy command now appears when an agent asks you to run something. It skips terminal history, tool output, unrelated examples and file edits.
+• You can turn off the shortcut in Settings under Terminal. Suggested commands remain available in the menu.

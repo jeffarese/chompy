@@ -8,37 +8,26 @@ data class DetectedCommand(
     val command: String,
     val source: Source = Source.LINE,
 ) {
-    enum class Source { PROMPT, CODE_BLOCK, TOOL_CALL, INLINE, LINE }
-
-    /**
-     * A command that has already run: typed after a shell prompt, or an agent's tool call. Still worth
-     * copying from the list of every command, but not worth a pill that pops up on its own.
-     */
-    val ran: Boolean get() = source == Source.PROMPT || source == Source.TOOL_CALL
+    enum class Source { CODE_BLOCK, INLINE, LINE }
 }
 
 /**
- * Finds copyable terminal commands in a terminal's visible lines, newest (bottom-most) first,
- * without duplicates. Designed for high precision so prose, agent status lines, and menu options
- * never trigger false positives.
+ * Finds commands the visible text asks the user to run, newest first, without duplicates.
+ * Terminal rows have no author information, so a command alone is never sufficient.
  */
 object CommandDetector {
     /** Leading box-drawing / agent quote prefixes stripped when reading indented or boxed commands. */
-    private val BOX_PREFIX = Regex("""^[\s│┃┆┇┊┋⎿└├┌╭╰•●◦▸▹►▶]+""")
+    private val BOX_PREFIX = Regex("""^[\s│┃┆┇┊┋⎿└├┌╭╰•●⏺◦▸▹►▶]+""")
 
     /** Shell prompt prefixes: `$ cmd`, `% cmd`, `user@host:~/dir$ cmd`, `❯ cmd`, `➜ cmd`. */
     private val USER_HOST_PROMPT = Regex("""^[\w.\-]+@[\w.\-]+:[^\s$#%]*\s*[$#%]\s+(\S.*)$""")
     private val SIMPLE_PROMPT = Regex("""^\s*([$%❯➜])\s+(\S.*)$""")
-    private val ROOT_PROMPT = Regex("""^\s*#\s+(\S.*)$""")
-
-    /** Agent tool callouts like `Bash(git status)` or `● Bash(npm test)`. */
-    private val BASH_CALL = Regex("""(?:^|\s)Bash\((.+)\)\s*$""")
 
     /** Numbered menu option like `1. Yes` or `2) Allow` (must NOT be mistaken for a command after `❯`). */
     private val MENU_OPTION = Regex("""^\d{1,2}[.)]\s""")
 
     /** Backticked command snippets inside agent text. */
-    private val BACKTICK_CMD = Regex("""`([^`\n]{3,240})`""")
+    private val BACKTICK_CMD = Regex("""`([^`\n]{2,240})`""")
 
     /** Leading environment variable assignments such as `FOO=bar BAZ="1 2" cmd`. */
     private val ENV_PREFIX = Regex("""^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)+""")
@@ -112,190 +101,126 @@ object CommandDetector {
         Regex("""^[─━═┄┅┈┉]+$"""),
     )
 
-    /**
-     * Scans visible [lines] (top to bottom) and returns detected commands, newest (bottom-most) first.
-     */
+    // Match an instruction at a clause boundary. A mention such as "I ran", "don't run",
+    // "the script will run", or "npm run" never supplies the required verb.
+    private val INSTRUCTION = Regex(
+        """(?:^|[.!?,;]\s+)(?:(?:then|now|first|next|finally)\s+)?""" +
+            """(?:(?:can|could|would) you |you (?:can|should|need to|must) |you'll need to |puedes )?""" +
+            """(?:please )?(?:run|execute|try(?: running)?|paste|copy and paste|ejecuta|prueba|pega)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val INTRO = Regex(
+        """(?:(?:this|these|the following|the next|este|estos|lo siguiente)(?: (?:exact )?(?:shell )?(?:commands?|comandos?|lines?|steps?|snippet|script))?)?""" +
+            """(?:\s*(?:on|in|from|into|inside|en) [^:`]{1,60})?\s*[:：]?""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val EXAMPLE = Regex("""\b(?:example\b|e\.g\.|por ejemplo\b)""", RegexOption.IGNORE_CASE)
+    private val MULTIPLE = Regex("""\b(?:these|commands|lines|steps|estos|comandos)\b""", RegexOption.IGNORE_CASE)
+    private val STEP = Regex("""^(?:[-*]|\d{1,2}[.)])\s+""")
+    private val MORE_INLINE = Regex("""^\s*(?:,|and then|and|then|y)\s*""", RegexOption.IGNORE_CASE)
+
+    /** Only the command attached to an instruction is eligible. Never search ahead through output. */
     fun findCommands(lines: List<String>, columns: Int = 80, max: Int = 8): List<DetectedCommand> {
-        if (lines.isEmpty()) return emptyList()
         val found = LinkedHashMap<String, DetectedCommand>()
-
-        fun record(raw: String, source: DetectedCommand.Source) {
-            val cleaned = cleanCommand(raw) ?: return
-            // Move to end so bottom-most occurrence is newest.
-            found.remove(cleaned)
-            found[cleaned] = DetectedCommand(cleaned, source)
+        fun record(raw: String, source: DetectedCommand.Source): Boolean {
+            val text = raw.trim()
+            val command = SIMPLE_PROMPT.matchEntire(text)?.groupValues?.get(2) ?: text
+            if (command.endsWith('\\') || !looksLikeCommand(command)) return false
+            found.remove(command)
+            found[command] = DetectedCommand(command, source)
+            return true
         }
 
-        // Track fenced code blocks first so we don't double-parse their lines.
-        val consumed = BooleanArray(lines.size)
-        var i = 0
-        while (i < lines.size) {
-            val rawLine = lines[i]
-            val stripped = stripBoxPrefix(rawLine)
-            val fence = FENCE_OPEN.matchEntire(stripped)
-            if (fence != null) {
-                val lang = fence.groupValues[1].lowercase()
-                val closeIdx = ((i + 1) until lines.size).firstOrNull { FENCE_CLOSE.matches(stripBoxPrefix(lines[it])) }
-                if (closeIdx != null) {
-                    for (k in i..closeIdx) consumed[k] = true
-                    if (lang in SHELL_FENCE_LANGS) {
-                        val blockLines = ((i + 1) until closeIdx)
-                            .map { stripBoxPrefix(lines[it]).trim() }
-                            .filter { it.isNotEmpty() && !it.startsWith('#') }
-                        extractBlockCommands(blockLines, explicitShell = lang.isNotEmpty()).forEach { cmd ->
-                            record(cmd, DetectedCommand.Source.CODE_BLOCK)
-                        }
-                    }
-                    i = closeIdx + 1
-                    continue
-                }
-            }
-            i++
-        }
-
-        // Scan remaining lines top-to-bottom.
         var row = 0
         while (row < lines.size) {
-            if (consumed[row]) {
-                row++
-                continue
-            }
             val raw = lines[row]
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty() || isNoise(trimmed)) {
-                row++
+            val line = STEP.replaceFirst(stripBoxPrefix(raw).trim().replace('\u00a0', ' '), "")
+            val start = row++
+            // An example can itself contain text such as "Run this:". Skip its entire body.
+            if (FENCE_OPEN.matches(line)) {
+                row = fenceEnd(lines, row) + 1
+                continue
+            }
+            if (raw.trimStart().startsWith("⎿") || line.startsWith('❯') || line.startsWith('›') ||
+                SIMPLE_PROMPT.matches(line) || USER_HOST_PROMPT.matches(line) || isNoise(line)) continue
+            val request = INSTRUCTION.find(line) ?: continue
+            if (EXAMPLE.containsMatchIn(line.substring(0, request.range.first))) continue
+            val tail = line.substring(request.range.last + 1).trim()
+            val intro = tail.substringBefore('`').trim()
+            if (!INTRO.matches(intro)) {
+                // Markdown is often rendered without backticks by the terminal.
+                val (command, end) = joinContinuations(lines, start, tail.removePrefix(":").trim(), columns)
+                val plain = if (command.endsWith(" .") || command.endsWith("..")) command else command.removeSuffix(".")
+                if (record(plain, DetectedCommand.Source.LINE)) row = end + 1
                 continue
             }
 
-            // 1. Agent Bash(...) tool callout
-            val bashMatch = BASH_CALL.find(raw)
-            if (bashMatch != null) {
-                val cmd = bashMatch.groupValues[1].trim()
-                if (looksLikeCommand(cmd, strict = false)) {
-                    record(cmd, DetectedCommand.Source.TOOL_CALL)
+            if ('`' in tail) {
+                var rest = tail.substring(tail.indexOf('`'))
+                while (true) {
+                    val match = BACKTICK_CMD.matchAt(rest, 0) ?: break
+                    if (!record(match.groupValues[1], DetectedCommand.Source.INLINE)) break
+                    rest = rest.substring(match.range.last + 1)
+                    val separator = MORE_INLINE.find(rest) ?: break
+                    rest = rest.substring(separator.range.last + 1)
                 }
-                row++
                 continue
             }
 
-            // 2. Shell prompt lines (`user@host:~$ cmd`, `$ cmd`, `% cmd`, `❯ cmd`, `➜ cmd`)
-            val (promptCmd, nextRowAfterPrompt) = matchPromptLine(lines, row, columns)
-            if (promptCmd != null) {
-                record(promptCmd, DetectedCommand.Source.PROMPT)
-                row = nextRowAfterPrompt
-                continue
-            }
-
-            // 3. Standalone / boxed CLI command line (with backslash continuation or soft wrap)
-            val stripped = stripBoxPrefix(raw).trim()
-            if (stripped.isNotEmpty() && !isNoise(stripped)) {
-                val (joined, endRow) = joinContinuations(lines, row, stripped, columns, consumed)
-                if (looksLikeCommand(joined, strict = true)) {
-                    record(joined, DetectedCommand.Source.LINE)
-                    row = endRow + 1
-                    continue
+            // Allow one paragraph break before an adjacent block or rendered command.
+            if (lines.getOrNull(row)?.isBlank() == true) row++
+            if (row >= lines.size) break
+            val next = stripBoxPrefix(lines[row]).trim()
+            val fence = FENCE_OPEN.matchEntire(next)
+            if (fence != null) {
+                val end = fenceEnd(lines, row + 1)
+                if (end < lines.size && fence.groupValues[1].lowercase() in SHELL_FENCE_LANGS) {
+                    var i = row + 1
+                    while (i < end) {
+                        val part = stripBoxPrefix(lines[i]).trim()
+                        if (part.isBlank() || part.startsWith('#')) {
+                            i++
+                            continue
+                        }
+                        val (command, last) = joinContinuations(lines, i, part, columns)
+                        if (!record(command, DetectedCommand.Source.CODE_BLOCK)) break
+                        i = last + 1
+                    }
                 }
+                row = end + 1
+            } else {
+                val multiple = MULTIPLE.containsMatchIn(intro)
+                do {
+                    val part = STEP.replaceFirst(stripBoxPrefix(lines[row]).trim(), "")
+                    if (part.startsWith('❯') || lines[row].trimStart().startsWith("⎿")) break
+                    val (command, last) = joinContinuations(lines, row, part, columns)
+                    val quoted = BACKTICK_CMD.matchEntire(command)?.groupValues?.get(1)
+                    if (!record(quoted ?: command, DetectedCommand.Source.LINE)) break
+                    row = last + 1
+                } while (multiple && row < lines.size)
             }
-
-            // 4. Inline backticked commands on prose/instruction lines
-            for (m in BACKTICK_CMD.findAll(raw)) {
-                val candidate = m.groupValues[1].trim()
-                if (looksLikeCommand(candidate, strict = true) && hasCommandArgumentsOrPath(candidate)) {
-                    record(candidate, DetectedCommand.Source.INLINE)
-                }
-            }
-
-            row++
         }
-
         return found.values.toList().asReversed().take(max)
     }
 
-    private fun extractBlockCommands(blockLines: List<String>, explicitShell: Boolean): List<String> {
-        if (blockLines.isEmpty()) return emptyList()
-        val out = mutableListOf<String>()
-        var idx = 0
-        while (idx < blockLines.size) {
-            var line = blockLines[idx]
-            // Strip leading `$ ` or `% ` inside shell code blocks.
-            val prompt = SIMPLE_PROMPT.matchEntire(line)
-            if (prompt != null) line = prompt.groupValues[2].trim()
-            val sb = StringBuilder(line)
-            while (sb.toString().trimEnd().endsWith('\\') && idx + 1 < blockLines.size) {
-                val base = sb.toString().trimEnd().dropLast(1).trimEnd()
-                sb.setLength(0)
-                sb.append(base).append(' ').append(blockLines[++idx].trim())
-            }
-            val cmd = sb.toString().trim()
-            if (cmd.isNotEmpty() && (explicitShell || looksLikeCommand(cmd, strict = false))) {
-                out += cmd
-            }
-            idx++
-        }
-        // If an explicit shell block has 2..4 short lines that form a compound snippet, also keep them individually (newest last).
-        return out
-    }
-
-    private fun matchPromptLine(lines: List<String>, row: Int, columns: Int): Pair<String?, Int> {
-        val line = lines[row]
-        // Do not match inside a Claude Code input box (bordered immediately above/below by a horizontal rule).
-        if (isInsideInputBox(lines, row)) return null to row + 1
-
-        val uh = USER_HOST_PROMPT.matchEntire(line.trim())
-        if (uh != null) {
-            val rest = uh.groupValues[1].trim()
-            val (joined, endRow) = joinContinuations(lines, row, rest, columns, null)
-            if (looksLikeCommand(joined, strict = false)) return joined to (endRow + 1)
-        }
-
-        val sp = SIMPLE_PROMPT.matchEntire(line)
-        if (sp != null) {
-            val sigil = sp.groupValues[1]
-            val rest = sp.groupValues[2].trim()
-            if (MENU_OPTION.containsMatchIn(rest)) return null to (row + 1)
-            val (joined, endRow) = joinContinuations(lines, row, rest, columns, null)
-            // `$` and `%` are strong shell prompts; `❯` and `➜` are used by Claude too, so require real CLI command syntax.
-            val strict = sigil == "❯" || sigil == "➜"
-            if (looksLikeCommand(joined, strict = strict)) return joined to (endRow + 1)
-        }
-
-        val rp = ROOT_PROMPT.matchEntire(line)
-        if (rp != null) {
-            val rest = rp.groupValues[1].trim()
-            // Avoid markdown headings like `# Overview` or `# Setup guide`.
-            if (looksLikeCommand(rest, strict = true) && hasCommandArgumentsOrPath(rest)) {
-                val (joined, endRow) = joinContinuations(lines, row, rest, columns, null)
-                return joined to (endRow + 1)
-            }
-        }
-
-        return null to (row + 1)
-    }
-
-    private fun isInsideInputBox(lines: List<String>, row: Int): Boolean {
-        val above = lines.getOrNull(row - 1)?.trim().orEmpty()
-        val below = lines.getOrNull(row + 1)?.trim().orEmpty()
-        val ruleAbove = above.length >= 10 && above.all { it == '─' || it == '━' }
-        val ruleBelow = below.length >= 10 && below.all { it == '─' || it == '━' }
-        return ruleAbove && ruleBelow
-    }
+    private fun fenceEnd(lines: List<String>, start: Int): Int =
+        (start until lines.size).firstOrNull { FENCE_CLOSE.matches(stripBoxPrefix(lines[it])) } ?: lines.size
 
     private fun joinContinuations(
         lines: List<String>,
         startRow: Int,
         initial: String,
         columns: Int,
-        consumed: BooleanArray?,
     ): Pair<String, Int> {
         val sb = StringBuilder(initial)
         var row = startRow
         var steps = 0
         while (row + 1 < lines.size && steps < 6) {
-            if (consumed != null && consumed[row + 1]) break
             val curStr = sb.toString().trimEnd()
             val nextRaw = lines[row + 1]
             val nextStripped = stripBoxPrefix(nextRaw).trim()
-            if (nextStripped.isEmpty() || isNoise(nextStripped)) break
+            if (nextStripped.isEmpty() || isNoise(nextStripped) || looksLikeNewEntry(nextStripped) ||
+                nextRaw.trimStart().startsWith("⎿")) break
 
             if (curStr.endsWith('\\')) {
                 val base = curStr.dropLast(1).trimEnd()
@@ -307,7 +232,10 @@ object CommandDetector {
             }
             // Join soft-wrapped continuation when the raw line reached the terminal right edge.
             val curRawLen = lines[row].trimEnd().length
-            if (columns >= 30 && curRawLen >= columns - 2 && !looksLikeNewEntry(nextRaw)) {
+            if (columns >= 30 && curRawLen >= columns - 1 &&
+                !looksLikeCommand(nextStripped) &&
+                (nextStripped.startsWith('-') || nextStripped.startsWith('|') ||
+                    curStr.endsWith('/') || curStr.endsWith('=') || curStr.endsWith('-'))) {
                 val needsSpace = !curStr.endsWith('/') && !curStr.endsWith('-') && !curStr.endsWith('=') && !nextStripped.startsWith('/')
                 if (needsSpace) sb.append(' ')
                 sb.append(nextStripped)
@@ -329,12 +257,8 @@ object CommandDetector {
 
     private fun isNoise(text: String): Boolean = NOISE_PATTERNS.any { it.containsMatchIn(text) }
 
-    /**
-     * Decides if [candidate] looks like an executable terminal command rather than prose.
-     * In [strict] mode (standalone unprompted lines), requires a recognized CLI binary or executable
-     * path and rejects plain English sentences.
-     */
-    internal fun looksLikeCommand(candidate: String, strict: Boolean): Boolean {
+    /** An instruction still needs a recognizable command. A shell fence can contain output or code. */
+    internal fun looksLikeCommand(candidate: String): Boolean {
         val s = candidate.trim()
         if (s.length < 2 || s.length > 600) return false
         if (s.startsWith("http://") || s.startsWith("https://")) return false
@@ -348,13 +272,13 @@ object CommandDetector {
         val tokens = withoutEnv.split(Regex("""\s+"""))
 
         if (EXEC_PATH.containsMatchIn(withoutEnv)) {
-            return isRunnablePath(tokens.first(), hasArguments = tokens.size > 1, strict = strict) && !looksLikeProse(withoutEnv)
+            return isRunnablePath(tokens.first(), hasArguments = tokens.size > 1) && !looksLikeProse(withoutEnv)
         }
 
         val head = tokens.firstOrNull()?.lowercase() ?: return false
-        // Reject capitalized words (prose sentences) in strict mode unless preceded by ENV=.
+        // Reject capitalized words (prose sentences) unless preceded by ENV=.
         val rawFirst = withoutEnv.substringBefore(' ')
-        if (strict && rawFirst.firstOrNull()?.isUpperCase() == true && withoutEnv == s) return false
+        if (rawFirst.firstOrNull()?.isUpperCase() == true && withoutEnv == s) return false
 
         // Strip leading `sudo` / `time` / `nohup` / `env` wrapper to validate the real command.
         val effectiveHead = if (head in setOf("sudo", "doas", "time", "nohup", "command", "exec") && tokens.size >= 2) {
@@ -364,33 +288,21 @@ object CommandDetector {
         }
 
         if (head in STRONG_CLI || effectiveHead in STRONG_CLI) {
-            // Single bare word like `git` or `python` on a prose/table line isn't worth a copy button in strict mode.
-            if (strict && tokens.size == 1 && !EXEC_PATH.containsMatchIn(withoutEnv)) return false
-            // Reject prose that merely starts with a tool name, e.g., "Claude is waiting for input."
-            if (looksLikeProse(withoutEnv)) return false
-            return true
+            return !looksLikeProse(withoutEnv)
         }
 
-        if (head in CONTEXTUAL_CLI) {
-            return hasShellSyntax(withoutEnv) && !looksLikeProse(withoutEnv)
-        }
-
-        if (!strict) {
-            // Under an explicit `$ ` prompt or shell code block, allow valid lower-case executable names.
-            val validBin = Regex("""^[a-z0-9][a-z0-9._+-]{1,31}$""").matches(rawFirst)
-            return validBin && !looksLikeProse(withoutEnv)
-        }
-
-        return false
+        return head in CONTEXTUAL_CLI && (hasShellSyntax(withoutEnv) ||
+            head == "make" || head == "go" && tokens.getOrNull(1) in setOf("test", "build", "run")) &&
+            !looksLikeProse(withoutEnv)
     }
 
     /**
      * Whether [path], the first word of a candidate, names something that runs rather than a file or
      * folder: a picture the user attached (`~/.local/state/rex/uploads/…/3861.png`) is no command.
-     * On a line of its own ([strict]), a bare absolute or home path with no arguments must sit in a
+     * A bare absolute or home path with no arguments must sit in a
      * `bin` folder or be a script, since a lone path is far more often a file being talked about.
      */
-    private fun isRunnablePath(path: String, hasArguments: Boolean, strict: Boolean): Boolean {
+    private fun isRunnablePath(path: String, hasArguments: Boolean): Boolean {
         if (path.endsWith('/')) return false
         val name = path.substringAfterLast('/')
         val dot = name.lastIndexOf('.')
@@ -398,19 +310,18 @@ object CommandDetector {
         // `python3.12` and `node-20.1` carry a version, not a file type.
         val script = extension.isNotEmpty() && extension in RUNNABLE_EXTENSIONS
         if (extension.isNotEmpty() && !script && !extension.all { it.isDigit() }) return false
-        if (!strict || hasArguments || path.startsWith("./") || path.startsWith("../")) return true
+        if (hasArguments || path.startsWith("./") || path.startsWith("../")) return true
         return script || Regex("""/s?bin/""").containsMatchIn(path)
     }
 
     private fun hasShellSyntax(s: String): Boolean =
         Regex("""(\s--?[A-Za-z0-9]|&&|\|\||\| |>>?|<|\$\(|~\/|\./|\s/[A-Za-z0-9_.\-]+)""").containsMatchIn(s)
 
-    private fun hasCommandArgumentsOrPath(s: String): Boolean {
-        val trimmed = ENV_PREFIX.replaceFirst(s.trim(), "").trim()
-        return ' ' in trimmed || EXEC_PATH.containsMatchIn(trimmed)
-    }
+    private val PROSE_TAIL = Regex("""\s(?:and then|and paste|and send|to see|to check|in your|on your|which will|then run)\s""", RegexOption.IGNORE_CASE)
 
     private fun looksLikeProse(s: String): Boolean {
+        // Avoid appending explanations when a terminal renders inline commands without backticks.
+        if (s.none { it == '\'' || it == '"' } && PROSE_TAIL.containsMatchIn(s)) return true
         // Sentence-ending punctuation without quotes/flags strongly indicates English prose.
         if (s.endsWith('.') && !Regex("""(\.\./|\./|\s\.\s*$|\.[a-z0-9]{1,5}$|\.\.\.$)""").containsMatchIn(s)) {
             if (!hasShellSyntax(s) && s.count { it == ' ' } >= 3) return true
@@ -421,11 +332,5 @@ object CommandDetector {
             return true
         }
         return false
-    }
-
-    private fun cleanCommand(raw: String): String? {
-        val s = raw.trim().trim('`').trim()
-        if (s.length < 2) return null
-        return s
     }
 }

@@ -51,8 +51,8 @@ import androidx.compose.ui.unit.sp
 import com.jeffarese.rexmobile.terminal.DetectedCommand
 
 /**
- * Floating one-tap pill shown over the bottom of the terminal whenever a terminal command is
- * detected on screen. Tapping copies the newest command immediately; tapping the count badge
+ * Floating one-tap pill shown over the bottom of the terminal when the agent suggests a command
+ * to run. Tapping copies the newest command immediately; tapping the count badge
  * opens all detected commands.
  */
 @Composable
@@ -139,7 +139,7 @@ fun CommandCopyPill(
 }
 
 /**
- * Bottom sheet showing every terminal command detected on screen, with one-tap Copy and Paste buttons.
+ * Bottom sheet showing the suggested commands, with one-tap Copy and Paste buttons.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -168,7 +168,7 @@ fun DetectedCommandsSheet(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.Terminal, null, tint = Rex.accent, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Commands on screen", color = Rex.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("Suggested commands", color = Rex.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, "Close", tint = Rex.textDim) }
             }
             Spacer(Modifier.height(10.dp))

@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jeffarese.rexmobile.terminal.CommandDetector
 import com.jeffarese.rexmobile.terminal.PromptOption
 import com.jeffarese.rexmobile.terminal.ScreenPrompt
 
@@ -144,11 +145,11 @@ fun CollapsedPrompt(prompt: ScreenPrompt, onExpand: () -> Unit, modifier: Modifi
 
 /** Extracts the copyable command text from a prompt's context lines (e.g. skipping Claude's "Bash command" header). */
 internal fun copyablePromptContext(lines: List<String>): String {
-    val trimmed = lines.map { it.trim() }.filter { it.isNotEmpty() }
-    if (trimmed.isEmpty()) return ""
-    val first = trimmed.first()
-    val withoutHeader = if (trimmed.size > 1 && first.equals("Bash command", ignoreCase = true)) trimmed.drop(1) else trimmed
-    return withoutHeader.joinToString("\n")
+    if (lines.isEmpty() || lines.last().trim() == "…") return ""
+    if (lines.first().trim().equals("Bash command", ignoreCase = true)) {
+        return lines.drop(1).joinToString("\n").trim()
+    }
+    return lines.singleOrNull()?.trim()?.takeIf { CommandDetector.looksLikeCommand(it) }.orEmpty()
 }
 
 /** The lines the question is about, in the terminal's font: at most four, with a one-tap copy button. */
@@ -173,17 +174,15 @@ private fun PromptContext(lines: List<String>, modifier: Modifier = Modifier) {
             maxLines = 4, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(vertical = 2.dp),
         )
-        IconButton(
+        val text = remember(lines) { copyablePromptContext(lines) }
+        if (text.isNotEmpty()) IconButton(
             onClick = {
-                val text = copyablePromptContext(lines)
-                if (text.isNotEmpty()) {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("command", text))
-                    haptics.confirm()
-                    copied = true
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                        Toast.makeText(context, "Copied command", Toast.LENGTH_SHORT).show()
-                    }
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("command", text))
+                haptics.confirm()
+                copied = true
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                    Toast.makeText(context, "Copied command", Toast.LENGTH_SHORT).show()
                 }
             },
             modifier = Modifier.size(30.dp),

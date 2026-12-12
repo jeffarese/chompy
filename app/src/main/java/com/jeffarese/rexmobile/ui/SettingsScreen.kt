@@ -304,7 +304,7 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onHosts: () -> Unit, onS
                     Divider()
                     SwitchRow(
                         "Copy button for commands",
-                        "A one-tap Copy over the terminal for a command an agent suggests. The menu's Copy command… lists them all",
+                        "Show Copy when an agent asks you to run a command. Suggested commands are also available in the menu.",
                         commandPill,
                     ) { settings.commandCopyPill.value = it }
                 }
