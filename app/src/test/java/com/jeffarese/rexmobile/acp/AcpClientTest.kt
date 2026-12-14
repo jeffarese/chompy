@@ -36,6 +36,60 @@ class AcpClientTest {
         while (!ok()) delay(5)
     }
 
+    @Test fun remoteMirrorsReconnectToTheOwnerWithoutStartingALocalAgent() = runBlocking {
+        val fake = Fake()
+        val drafts = AcpDrafts()
+        val client = AcpClient(fake, "lab", drafts)
+        val job = launch { client.run(program) }
+        val index = """{"type":"directory","agents":[],"sessions":[
+            {"id":"mirror_a","agentId":"codex","machine":"studio","mirrored":true,"cwd":"/work"}]}"""
+        try {
+            waitUntil { fake.sent.size == 1 }
+            fake.emit(index)
+            waitUntil { client.connected }
+            val chat = client.directory!!.conversations.single()
+            assertTrue(chat.live)
+            assertEquals("~", chat.localFolder)
+            client.open(chat)
+            waitUntil { fake.sent.last().string("type") == "open" }
+            assertEquals("studio", fake.sent.last().string("machine"))
+            assertFalse(fake.sent.last().flag("create"))
+            fake.emit("""{"type":"hello","session":{"id":"mirror_a","agentId":"codex","machine":"studio",
+                "mirrored":true,"ownerSessionId":"owner","revision":1,"status":"working","items":[]}}""")
+            waitUntil { client.ready }
+            assertEquals("owner", client.target?.ownerSessionId)
+            client.edit(AcpDraft("my follow-up"))
+            client.send()
+            assertEquals("my follow-up", client.queuedMessages.single().text)
+            fake.out.close()
+            waitUntil { fake.starts == 2 }
+            fake.emit(index)
+            waitUntil { fake.sent.count { it.string("type") == "open" } == 2 }
+            assertEquals("owner", fake.sent.last().string("ownerSessionId"))
+            assertFalse(fake.sent.last().flag("create"))
+            fake.emit("""{"type":"gone","sessionId":"mirror_a"}""")
+            waitUntil { client.closed }
+            client.leave()
+            val saved = client.directory!!.conversations.single()
+            assertTrue(saved.hasDraft)
+            assertEquals("owner", saved.ownerSessionId)
+            assertFalse(saved.open(create = true).flag("create"))
+            assertTrue(drafts.restore(AcpDirectory("","",JsonObject(emptyMap()),emptyList(),emptyList())).conversations.isEmpty())
+            assertFalse(fake.sent.any { it.string("type") == "prompt" })
+        } finally { job.cancelAndJoin() }
+    }
+
+    @Test fun sameHistoryIdsOnDifferentMachinesAreDistinct() {
+        val index = AcpDirectory.from(Json.parseToJsonElement("""{"sessions":[
+            {"id":"local","agentId":"codex","acpSessionId":"same","cwd":"/work"}],
+            "history":[{"id":"remote","agentId":"codex","acpSessionId":"same","cwd":"/work","machine":"studio"}]}""") as JsonObject)
+        val past = index.conversations.last()
+        assertEquals(2, index.conversations.size)
+        assertFalse(past.live)
+        assertEquals("studio", past.open(create = true).string("machine"))
+        assertEquals("same", past.open(create = true).string("resumeAcpId"))
+    }
+
     @Test fun missingOrWrongMachineCannotStartClient() = runBlocking {
         for ((fake, machine) in listOf(Fake(false) to "lab", Fake() to null, Fake() to "elsewhere")) {
             val client = AcpClient(fake, machine, AcpDrafts())
@@ -421,6 +475,29 @@ class AcpClientTest {
             client.open(Conversation.new("long", "~").copy(acpId = "saved"))
             waitUntil { client.ready }
             assertEquals(1000, client.session!!.items.size)
+            client.leave()
+            client.open(Conversation.new("steering", "~"))
+            waitUntil { client.ready }
+            client.edit(AcpDraft("HANG"))
+            client.send()
+            waitUntil { client.canSteer && client.pending == null }
+            client.edit(AcpDraft("separate"))
+            client.send(forceQueue = true)
+            waitUntil { client.pending == null && client.queuedMessages.size == 1 }
+            client.edit(AcpDraft("update"))
+            client.send()
+            waitUntil { client.session!!.items.any { it.string("text") == "Received update" } }
+            assertTrue(client.session!!.items.single { it.flag("steered") }.string("text") == "update")
+            assertEquals(1L, client.session!!.meta.number("turnCount"))
+            assertEquals("separate", client.queuedMessages.single().text)
+            client.edit(AcpDraft("REJECT"))
+            client.send()
+            waitUntil { client.pending == null && client.notice != null }
+            assertEquals("REJECT", client.draft.text)
+            assertFalse(client.session!!.items.any { it.string("text") == "REJECT" })
+            assertEquals(1, client.queuedMessages.size)
+            client.stop()
+            waitUntil { client.queuePaused && client.pending == null }
         } finally { job.cancelAndJoin() }
     }
 }

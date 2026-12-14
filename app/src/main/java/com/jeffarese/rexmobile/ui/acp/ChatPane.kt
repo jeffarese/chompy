@@ -50,9 +50,9 @@ internal fun ChatPane(
 ) {
     val session = client.session
     val isNew = session?.items.isNullOrEmpty() && (chat.warmup || chat.acpId.isBlank() && !chat.live)
-    val empty = session?.items.isNullOrEmpty() && (isNew || session != null && !session.meta.flag("resumed"))
+    val empty = chat.machine.isEmpty() && session?.items.isNullOrEmpty() && (isNew || session != null && !session.meta.flag("resumed"))
     val agent = client.directory?.agent(chat.agent)
-    val label = agent?.name ?: chat.agent
+    val label = listOfNotNull(agent?.name ?: chat.agent, chat.machine.ifEmpty { null }).joinToString(" · ")
     val path = prettyPath(chat.cwd).orEmpty().ifEmpty { "~" }
     val request = session?.request
     var collapsed by remember(chat.id, request?.string("requestId")) { mutableStateOf(false) }
@@ -141,6 +141,8 @@ internal fun ChatPane(
                             modifier = Modifier.weight(1f).padding(vertical = 9.dp))
                         when {
                             warning != null -> TextButton(onClick = onRetry) { Text("Retry", color = style.accent) }
+                            chat.mirrored && (client.closed || slow && client.opening) ->
+                                TextButton(onClick = { client.leave() }) { Text("All chats", color = style.accent) }
                             client.closed || slow && client.opening -> TextButton(onClick = {
                                 if (client.opening) client.leave()
                                 client.open(chat.copy(live = false))

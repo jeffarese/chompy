@@ -34,15 +34,21 @@ internal data class Conversation(
     val live: Boolean = false,
     val warmup: Boolean = false,
     val hasDraft: Boolean = false,
+    val machine: String = "",
+    val mirrored: Boolean = false,
+    val ownerSessionId: String = "",
 ) {
-    val identity get() = Triple(agent, cwd, acpId.ifEmpty { id })
+    val identity get() = Triple(machine to agent, cwd, acpId.ifEmpty { id })
+    val localFolder get() = if (machine.isEmpty()) cwd else "~"
 
     fun open(create: Boolean, spaceName: String? = null) = buildJsonObject {
         put("type", "open")
         put("sessionId", id)
         put("agent", agent)
         put("cwd", cwd)
-        if (create) {
+        if (machine.isNotBlank()) put("machine", machine)
+        if (ownerSessionId.isNotBlank()) put("ownerSessionId", ownerSessionId)
+        if (create && !mirrored) {
             put("create", true)
             if (acpId.isNotBlank()) put("resumeAcpId", acpId)
             else if (spaceName != null) put("spaceName", spaceName)
@@ -55,7 +61,9 @@ internal data class Conversation(
             row.string("id"), row.string("agentId"), row.string("cwd"), row.string("title"),
             row.string("acpSessionId"), row.number("updatedAt") ?: 0L, row.string("status"),
             row.string("activity"), row.string("model"), live && !row.flag("disconnected"),
-            row.string("id").startsWith("mobile_") && row.number("turnCount") == 0L && !row.flag("resumed"),
+            row.string("machine").isBlank() && row.string("id").startsWith("mobile_") &&
+                row.number("turnCount") == 0L && !row.flag("resumed"),
+            machine = row.string("machine"), mirrored = row.flag("mirrored"), ownerSessionId = row.string("ownerSessionId"),
         )
     }
 }
@@ -118,6 +126,7 @@ internal class AcpSession private constructor(val meta: JsonObject, val items: L
     val busy get() = status in listOf("working", "cancelling") || meta.number("workingSince") != null
     val ready get() = !meta.flag("disconnected") && status !in listOf("closed", "starting", "cancelling")
     val canPrompt get() = ready && !busy && request == null
+    val canSteer get() = ready && busy && request == null && meta.flag("supportsSteering")
 
     fun patch(event: JsonObject): AcpSession {
         require(event.string("sessionId") == id)

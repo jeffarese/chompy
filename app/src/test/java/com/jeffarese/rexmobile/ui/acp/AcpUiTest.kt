@@ -454,11 +454,49 @@ class AcpUiTest {
         assertTrue(writes.none { it.string("uri").startsWith("http") })
     }
 
+    @Test fun steeringAndQueueAreSeparateWhileCodexWorks() {
+        render("""{"id":"u","type":"user","index":0,"text":"First"}""",
+            ""","workingSince":123,"promptQueue":[],"supportsSteering":true""")
+        rule.onNodeWithContentDescription("Message").performTextInput("Focus on mobile")
+        rule.onNodeWithContentDescription("Stop turn").assertIsDisplayed()
+        rule.onNodeWithText("Queue").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Send now").performClick()
+        waitFor { writes.last().string("type") == "prompt" }
+        val first = writes.last()
+        assertTrue(first.flag("steer"))
+        rule.onNodeWithText("Sent to current turn").assertDoesNotExist()
+        emit("""{"type":"session.delta","sessionId":"chat","delta":{"revision":2,
+            "items":[{"index":1,"id":"u2","type":"user","promptId":"${first.string("promptId")}","steered":true,"text":"Focus on mobile"}]}}""")
+        waitFor { client.draft.empty }
+        rule.onNodeWithText("Sent to current turn").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Message").performTextInput("Separate task")
+        rule.onNodeWithText("Queue").performClick()
+        waitFor { writes.last().string("text") == "Separate task" }
+        assertFalse(writes.last().flag("steer"))
+        assertTrue(writes.last().flag("queue"))
+    }
+
+    @Test fun directoryOpensAMirrorByMachineEvenWithoutTheAgentInstalledLocally() {
+        render(directoryOnly = true)
+        emit("""{"type":"directory","agents":[],"sessions":[
+          {"id":"mirror_one","agentId":"codex","machine":"studio","mirrored":true,"title":"Fix the app","cwd":"/work"},
+          {"id":"mirror_two","agentId":"codex","machine":"other","mirrored":true,"title":"Other chat","cwd":"/work"}]}""")
+        waitFor { client.directory?.conversations?.size == 2 }
+        rule.onNodeWithContentDescription("Search chats, machines or folders").performTextInput("studio")
+        rule.onNodeWithText("Other chat").assertDoesNotExist()
+        rule.onNodeWithText("Live sessions · studio").assertIsDisplayed()
+        rule.onNodeWithText("Fix the app").performClick()
+        waitFor { writes.last().string("type") == "open" }
+        assertFalse(writes.last().flag("create"))
+        assertEquals("studio", writes.last().string("machine"))
+        assertEquals("mirror_one", writes.last().string("sessionId"))
+    }
+
     @Test fun directoryCanFilterConversationsAndOpenLiveSessions() {
         render(directoryOnly = true)
         rule.onNodeWithText("Live sessions").assertIsDisplayed()
         rule.onNodeWithText("Recent chats").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Search chats, agents or folders").performTextInput("Orbit")
+        rule.onNodeWithContentDescription("Search chats, machines or folders").performTextInput("Orbit")
         rule.onNodeWithText("Check the release notes").assertDoesNotExist()
         rule.onNodeWithText("Review the settings screen").performClick()
         waitFor { writes.last().string("type") == "open" }

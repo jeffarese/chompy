@@ -99,10 +99,12 @@ internal fun Composer(
     val busy = chat?.busy == true || hasRequest
     val queued = client.queuedMessages
     val queueing = busy || queued.isNotEmpty()
+    val steer = client.canSteer
+    val queueOnly = queueing && !steer
     val uploading = client.pending == "prompt"
     var choosing by remember { mutableStateOf<JsonObject?>(null) }
     var preparing by remember { mutableStateOf(false) }
-    var confirmResend by remember { mutableStateOf(false) }
+    var resendToQueue by remember { mutableStateOf<Boolean?>(null) }
     var attachMenu by remember { mutableStateOf(false) }
 
     fun attach(uris: List<Uri>) {
@@ -161,19 +163,19 @@ internal fun Composer(
             "diff" -> look.set("editsView", if (look.get("editsView") == "split") "inline" else "split")
             "clear" -> {
                 val target = client.target ?: return
-                if (client.directory?.agent(target.agent)?.lazy == false) {
+                if (target.machine.isEmpty() && client.directory?.agent(target.agent)?.lazy == false) {
                     client.open(Conversation.new(target.agent, target.cwd))
                 } else onNew()
             }
         }
     }
-    fun send() {
+    fun send(forceQueue: Boolean = queueOnly) {
         val exact = commands.firstOrNull { it.builtin && "/${it.name}".equals(draft.text, true) }
         if (exact != null) invoke(exact)
-        else if (draft.promptId != null) confirmResend = true
+        else if (draft.promptId != null) resendToQueue = forceQueue
         else if (client.canSend && !preparing) {
             if (!queueing) focus.clearFocus()
-            client.send()
+            client.send(forceQueue)
         }
     }
     Column(
@@ -232,7 +234,7 @@ internal fun Composer(
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             decorationBox = { input ->
                 Box {
-                    if (draft.text.isEmpty()) Text(if (queueing) "Queue a follow-up…" else "Ask anything…",
+                    if (draft.text.isEmpty()) Text(when { steer -> "Message the current turn…"; queueing -> "Queue a follow-up…"; else -> "Ask anything…" },
                         fontSize = style.size.sp, color = cardDetail, maxLines = 1)
                     input()
                 }
@@ -293,21 +295,25 @@ internal fun Composer(
             }
             if (busy) ActionIcon(Icons.Outlined.Stop, "Stop turn", client.ready && client.pending == null, Rex.text, client::stop)
             val enabled = client.canSend && !preparing
+            if (steer) Text("Queue", color = if (enabled) style.accent else Rex.textFaint, fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.clip(CircleShape)
+                    .clickable(enabled = enabled, role = Role.Button, onClickLabel = "Queue message") { send(forceQueue = true) }
+                    .padding(horizontal = 10.dp, vertical = 13.dp))
             Box(Modifier.padding(start = 3.dp).clip(CircleShape)
                 .clickable(enabled = enabled, role = Role.Button) { send() }.padding(3.dp),
                 contentAlignment = Alignment.Center) {
                 val color = if (enabled) style.onAccent else Rex.textFaint
                 Row(Modifier.defaultMinSize(minWidth = 38.dp, minHeight = 38.dp)
                     .background(if (enabled) style.accent else Rex.text.copy(.09f), CircleShape)
-                    .padding(horizontal = if (queueing) 12.dp else 0.dp),
+                    .padding(horizontal = if (queueOnly) 12.dp else 0.dp),
                     horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    if (queueing) Text("Queue", fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
+                    if (queueOnly) Text("Queue", fontWeight = FontWeight.SemiBold, fontSize = 13.sp,
                         color = color, maxLines = 1, modifier = Modifier.padding(end = 4.dp))
                     if (uploading || client.pending == "cancel") {
                         CircularProgressIndicator(Modifier.size(17.dp), color = style.accent, strokeWidth = 2.dp)
                     } else Icon(Icons.Outlined.ArrowUpward,
-                        if (queueing) "Queue message" else "Send message", tint = color,
-                        modifier = Modifier.size(if (queueing) 18.dp else 23.dp))
+                        when { steer -> "Send now"; queueOnly -> "Queue message"; else -> "Send message" }, tint = color,
+                        modifier = Modifier.size(if (queueOnly) 18.dp else 23.dp))
                 }
             }
         }
@@ -318,12 +324,12 @@ internal fun Composer(
             choosing = null
         }
     }
-    if (confirmResend) AlertDialog(
-        onDismissRequest = { confirmResend = false },
+    if (resendToQueue != null) AlertDialog(
+        onDismissRequest = { resendToQueue = null },
         title = { Text("Send again?") },
         text = { Text("The last send wasn’t confirmed. Check the conversation to avoid sending it twice.") },
-        confirmButton = { TextButton(onClick = { confirmResend = false; client.send() }) { Text("Send again") } },
-        dismissButton = { TextButton(onClick = { confirmResend = false }) { Text("Keep draft") } },
+        confirmButton = { TextButton(onClick = { client.send(forceQueue = resendToQueue == true); resendToQueue = null }) { Text("Send again") } },
+        dismissButton = { TextButton(onClick = { resendToQueue = null }) { Text("Keep draft") } },
         containerColor = Rex.surface,
     )
 }

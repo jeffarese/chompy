@@ -94,7 +94,7 @@ fs.symlinkSync(join(root,'mods/acp-chat'), join(app,'mods/acp-chat'), 'dir')
 for (const name of ['herdr-acp-bridge','herdr-acp']) {
   fs.writeFileSync(join(bin,name), '#!/bin/sh\n[ "$1" = "ensure" ] && printf "%s\\n" "$ACP_FIXTURE_INFO"\n', {mode:0o700})
 }
-const customAgents = ['sample','config','history','long','failNew','failLoad'].map(id => ({
+const customAgents = ['sample','config','history','long','failNew','failLoad','steering'].map(id => ({
   id, name:id==='sample'?'Demo':id, command:process.execPath, args:[join(root,'tests/mock-acp-agent.mjs'),id]
 }))
 fs.writeFileSync(join(home,'.config/herdr-acp/config.json'), JSON.stringify({customAgents}))
@@ -103,7 +103,7 @@ fs.writeFileSync(join(app,'shared.json'), JSON.stringify({'acp-chat.settings':{
   preferredModels:{config:{id:'model-12'},sample:{id:'retired-model'}}
 }}))
 const bridge = await makeFixture(root)
-process.env.ACP_FIXTURE_INFO = JSON.stringify(bridge.info)
+process.env.ACP_FIXTURE_INFO = JSON.stringify({...bridge.info, remotePanes:false})
 globalThis.fetch = bridge.localFetch
 globalThis.WebSocket = bridge.LocalWs
 process.once('exit', () => bridge.shutdown())

@@ -74,8 +74,8 @@ internal data class AcpOutbox(
  * machine. A reconnect doesn't imply that a pending prompt was delivered. */
 internal class AcpDrafts {
     private data class Entry(val chat: Conversation, val draft: AcpDraft, val outbox: AcpOutbox)
-    private val drafts = LinkedHashMap<Pair<String, String>, Entry>()
-    private val Conversation.key get() = agent to id
+    private val drafts = LinkedHashMap<Triple<String, String, String>, Entry>()
+    private val Conversation.key get() = Triple(machine, agent, id)
     operator fun get(chat: Conversation) = drafts[chat.key]?.draft ?: AcpDraft()
     fun outbox(chat: Conversation) = drafts[chat.key]?.outbox ?: AcpOutbox()
     fun canQueue(draft: AcpDraft): Boolean {
@@ -103,13 +103,13 @@ internal class AcpDrafts {
         val listed = index.conversations.mapNotNull { chat ->
             val saved = unseen.remove(chat.key)
             when {
-                saved != null -> chat.copy(hasDraft = true)
+                saved != null -> chat.copy(hasDraft = true, ownerSessionId = saved.chat.ownerSessionId)
                 chat.warmup -> null
                 else -> chat
             }
         }
         val retired = unseen.values.toList().asReversed().mapNotNull { (chat, draft) ->
-            if (index.agent(chat.agent) == null) return@mapNotNull null
+            if (chat.machine.isNotEmpty() || index.agent(chat.agent) == null) return@mapNotNull null
             val fresh = chat.warmup && draft.promptId == null
             chat.copy(live = false, hasDraft = true, acpId = if (fresh) "" else chat.acpId)
         }
@@ -276,7 +276,7 @@ internal class AcpClient(
     }
 
     fun open(chat: Conversation, moveDraft: Boolean = false) {
-        if (!connected || pending != null || directory?.agent(chat.agent) == null) return
+        if (!connected || pending != null || (chat.machine.isEmpty() && directory?.agent(chat.agent) == null)) return
         val previous = target
         // A single, still-empty adapter can be reattached on a quick switch
         // back. The bridge owns teardown. Never reuse an active conversation.
@@ -287,13 +287,13 @@ internal class AcpClient(
         val warm = standby?.takeIf {
             switching && it.agent == chat.agent && it.cwd == chat.cwd && now - standbySince < 45_000_000_000L
         }
-        val next = warm ?: if (chat.live) chat else chat.copy(id = "mobile_" + newId())
+        val next = warm ?: if (chat.live || chat.mirrored) chat else chat.copy(id = "mobile_" + newId())
         if (!enqueue(next.open(create = !next.live, spaceName = spaceName))) return
         standby = if (switching) previous else null
         standbySince = now
         clearImages()
         clearHistory()
-        val source = if (moveDraft && previous != null && drafts[chat].empty) previous else chat
+        val source = if (moveDraft && previous?.machine == chat.machine && drafts[chat].empty) previous else chat
         draft = drafts[source]
         // A draft may follow the agent picker. A queue belongs to one chat.
         outbox = drafts.outbox(chat)
@@ -368,12 +368,16 @@ internal class AcpClient(
         drafts.save(chat, value, outbox)
     }
 
-    fun send() {
+    val canSteer get() = session?.canSteer == true && !draft.text.trimStart().startsWith("/")
+
+    fun send(forceQueue: Boolean = false) {
         if (!canSend) return
         val chat = session ?: return
         standby = null
         val prompt = draft.copy(promptId = newId())
-        if (queuedMessages.size >= QUEUE_LIMIT) {
+        if (canSteer && !forceQueue) {
+            if (sendPrompt(prompt, steer = true)) saveDraft(target!!, prompt)
+        } else if (queuedMessages.size >= QUEUE_LIMIT) {
             notice = "Queue full. Remove a message or wait for the next turn."
         } else if ((!chat.supportsQueue && !chat.canPrompt) || outbox.waiting.isNotEmpty()) {
             if (!drafts.canQueue(prompt)) {
@@ -386,11 +390,15 @@ internal class AcpClient(
         } else if (sendPrompt(prompt)) saveDraft(target!!, prompt)
     }
 
-    private fun sendPrompt(prompt: AcpDraft) = command(buildJsonObject {
+    private fun sendPrompt(prompt: AcpDraft, steer: Boolean = false) = command(buildJsonObject {
         put("type", "prompt")
         put("promptId", prompt.promptId)
         put("text", prompt.text)
         if (session?.supportsQueue == true) put("queue", true)
+        if (steer) {
+            put("steer", true)
+            session?.meta?.number("turnCount")?.let { put("turnCount", it) }
+        }
     }, prompt.files)
 
     private fun saveOutbox(value: AcpOutbox) {

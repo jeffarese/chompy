@@ -1,0 +1,3 @@
+See remote ACP chats from directly connected Macs and search by machine. Open the original conversation with its history, questions and approvals.
+
+While Codex works, use Send to add a message to the current turn, or Queue to save it for later. You’ll see a confirmation when Codex accepts the message. Immediate delivery needs Herdr ACP 1.9 and a compatible Codex adapter. Older sessions keep Queue.

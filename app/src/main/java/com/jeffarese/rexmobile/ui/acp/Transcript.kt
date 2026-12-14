@@ -136,6 +136,8 @@ private fun UserMessage(item: JsonObject) {
                     fontFamily = if (style.console) Rex.mono else null)
             }
             MediaRows(item)
+            if (item.flag("steered")) Text("Sent to current turn", color = Rex.textDim, fontSize = 12.sp,
+                modifier = Modifier.padding(top = 5.dp))
             if (text.isNotBlank()) Box(Modifier.align(Alignment.End)) {
                 CopyAction(text, "Copy your message")
             }

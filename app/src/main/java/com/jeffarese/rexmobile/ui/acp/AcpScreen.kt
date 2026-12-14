@@ -191,9 +191,9 @@ internal fun AcpScreen(
                             if (!online && hosts.any { it === host }) host.ensureAlive(force = true)
                             retry++
                         },
-                        onNew = { folder = chat.cwd; creating = true },
-                        onSwitch = { folder = chat.cwd; switchTo = it ?: chat.agent; creating = true },
-                        onHistory = { folder = chat.cwd; history = true },
+                        onNew = { folder = chat.localFolder; creating = true },
+                        onSwitch = { folder = chat.localFolder; switchTo = it ?: chat.agent; creating = true },
+                        onHistory = { folder = chat.localFolder; history = true },
                         onSettings = { settings = true },
                     )
                 }
@@ -235,7 +235,7 @@ internal fun ChatDirectory(index: AcpDirectory, client: AcpClient, onNew: () -> 
     var query by remember { mutableStateOf("") }
     val results = remember(index, query) {
         index.conversations.filter { c ->
-            listOf(c.title, c.agent, c.cwd, c.model, c.activity).any { it.contains(query.trim(), true) }
+            listOf(c.title, c.agent, c.cwd, c.model, c.activity, c.machine).any { it.contains(query.trim(), true) }
         }
     }
     LaunchedEffect(client) {
@@ -247,7 +247,7 @@ internal fun ChatDirectory(index: AcpDirectory, client: AcpClient, onNew: () -> 
     Column(Modifier.fillMaxSize().padding(horizontal = 17.dp)) {
         if (index.conversations.isNotEmpty()) {
             Spacer(Modifier.height(9.dp))
-            SearchInput(query, "Search chats, agents or folders") { query = it }
+            SearchInput(query, "Search chats, machines or folders") { query = it }
         }
         if (results.isEmpty()) {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 19.dp),
@@ -271,11 +271,13 @@ internal fun ChatDirectory(index: AcpDirectory, client: AcpClient, onNew: () -> 
         } else {
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (active in listOf(true, false)) {
-                    val group = results.filter { it.live == active }
-                    if (group.isEmpty()) continue
-                    item { Label(if (active) "Live sessions" else "Recent chats") }
-                    itemsIndexed(group, key = { i, c -> "$active.$i.${c.id}" }) { _, c ->
-                        ChatRow(c, index, client.connected) { client.open(c) }
+                    val groups = results.filter { it.live == active }.groupBy { it.machine }
+                    for ((host, group) in groups) {
+                        val title = if (active) "Live sessions" else "Recent chats"
+                        item { Label(if (host.isEmpty()) title else "$title · $host") }
+                        itemsIndexed(group, key = { i, c -> "$active.$host.$i.${c.id}" }) { _, c ->
+                            ChatRow(c, index, client.connected) { client.open(c) }
+                        }
                     }
                 }
             }
@@ -309,7 +311,7 @@ private fun ChatRow(chat: Conversation, index: AcpDirectory, enabled: Boolean, o
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(chat.title.ifBlank { index.agent(chat.agent)?.name ?: chat.agent }, color = Rex.text, fontSize = 15.sp,
                 fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(index.agent(chat.agent)?.name, prettyPath(chat.cwd)).joinToString("  ·  "),
+            Text(listOfNotNull(chat.machine.ifEmpty { null }, index.agent(chat.agent)?.name ?: chat.agent, prettyPath(chat.cwd)).joinToString("  ·  "),
                 color = Rex.textDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (chat.live && chat.activity.isNotEmpty()) {
                 Text(chat.activity, color = Rex.palette.readable(color), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

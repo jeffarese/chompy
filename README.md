@@ -103,7 +103,9 @@ With Herdr ACP 1.4 or later enabled on the host, tap **ACP** on Home to open a l
 
 Turn on **ACP for agents** in the **+** launcher to start chats from a folder. Shells and custom commands still open a terminal. The phone uses the existing connection to talk to a temporary helper on the host. The bridge stays on the loopback interface.
 
-- While an agent works, tap **Queue** beside Stop or use Ctrl/⌘+Enter. Review waiting messages and attachment names above the draft. Tap × to remove an item. Queued messages run in order after the turn and any approvals or questions finish. After a stop or error, tap **Resume**.
+- Directly connected Herdr machines appear under **Live sessions** with the machine name. Search by machine, chat, agent or folder. Tap an existing remote tab to join its owner without creating a local chat. Both Macs need Herdr ACP 1.7 or later and the viewing Mac needs a direct Herdr SSH connection. For image previews and attachments in mirrored chats, use 1.8.1 or later.
+- With Herdr ACP 1.9 and a compatible Codex adapter, the arrow and Ctrl/⌘+Enter send a follow-up to the current turn. **Sent to current turn** appears after acceptance. Use **Queue** for a separate turn. If the adapter cannot take live input, follow-ups wait in the queue.
+- While an agent works, tap **Queue** beside Stop to queue up to 20 follow-ups. Review waiting messages and attachment names above the draft. Tap × to remove an item. Queued messages run in order after the turn and any approvals or questions finish. After a stop or error, tap **Resume**.
 - Herdr ACP 1.8 or later shares the queue across viewers. On older versions, **Queued here** means the phone holds the messages in memory and needs the chat open for delivery.
 - Tap a collapsed work summary to inspect tools and file changes. Answer questions and review approvals above the composer. Tap a linked image to preview it. Herdr ACP 1.8.1 also supports screenshots in the Mac’s temporary folder.
 

@@ -18,6 +18,8 @@ const relay = message => {
 const fail = error => relay({type: 'unavailable', error});
 let bridge, models, diff, config, agents, socket, current, options, lastControls;
 const assets = new Set();
+const previews = new Map();
+let ownerId, mirror, remoteMachine;
 
 function settings() {
   let shared;
@@ -58,17 +60,56 @@ async function api(route, body) {
   return response.json();
 }
 
+// A remote Herdr tab is a view of an existing chat. Discover it from the
+// connected layout without starting an agent or opening an SSH stream per tab.
+// Only this process can turn a listed opaque ID back into a mirror destination.
+async function remotePanes(cfg, call = layoutCall) {
+  const {machines} = await call('machine.list', {});
+  const direct = machines.filter(m => m.name && m.target && m.state === 'connected' && !m.via && !m.temporary);
+  const groups = await Promise.all(direct.map(async ({name: machine}) => {
+    try {
+      const {value} = await call('doc.get', {name:'herdr-app', on:machine});
+      const rows = [];
+      for (const space of value?.spaces || []) for (const tab of space.tabs || []) {
+        const stack = [tab.root];
+        while (stack.length) {
+          const node = stack.pop();
+          if (Array.isArray(node?.children)) stack.push(...node.children);
+          if (node?.content?.mod !== 'acp-chat') continue;
+          const p = node.content.props || {};
+          if (typeof node.id !== 'string' || !node.id || node.id.includes('/') || !p.agent ||
+              (p.mode && p.mode !== 'chat') || p.machine || cfg.agents[p.agent] === false) continue;
+          const session = typeof p.sessionId === 'string' ? p.sessionId : '';
+          const id = 'mirror_' + require('node:crypto').createHash('sha256')
+            .update(JSON.stringify([machine, node.id, session])).digest('hex');
+          rows.push({id, agentId:p.agent, machine, pane:node.id, session,
+            title:tab.name || p.agent, cwd:p.cwd || '', mirrored:true});
+        }
+      }
+      return rows;
+    } catch { return []; } // A single offline machine must not hide the rest.
+  }));
+  return groups.flat();
+}
+
+let mirrors = new Map(), remoteSessions = [], listing = 0;
 async function directory() {
   const cfg = settings();
   if (!cfg.enabled) return fail('ACP is turned off in Herdr settings.');
-  const [discovery, list] = await Promise.all([api('agents'), api('sessions')]);
+  const revision = ++listing;
+  const [discovery, list, panes] = await Promise.all([api('agents'), api('sessions'),
+    bridge.remotePanes ? remotePanes(cfg).catch(() => []) : []]);
+  if (revision !== listing) return;
   agents = discovery.agents.filter(a => a.installed && cfg.agents[a.id] !== false)
     .map(a => pick(a, 'id name accent lazy'));
-  const visible = s => !s.machine && agents.some(a => a.id === s.agentId);
-  const summary = s => pick(s, 'id acpSessionId agentId agentName cwd title updatedAt turnCount resumed status activity disconnected model');
+  const visible = s => s.machine ? cfg.agents[s.agentId] !== false : agents.some(a => a.id === s.agentId);
+  const summary = s => pick(s, 'id acpSessionId agentId agentName cwd title updatedAt turnCount resumed status activity disconnected model machine mirrored');
+  remoteSessions = [...list.sessions, ...list.history].filter(s => s.machine && visible(s));
+  mirrors = new Map(panes.map(p => [p.id, p]));
+  const sessions = [...list.sessions.filter(visible), ...mirrors.values()].map(summary);
   relay({type: 'directory', home, agents, version: bridge.version,
     settings: pick(cfg, 'defaultAgent chatStyle surface splashStyle motion showLinks showImages showTimings foldWork foldThinking editsView questionPreviews autoScroll spacing accent keepWarm questionStyle'),
-    sessions: list.sessions.filter(visible).map(summary), history: list.history.filter(visible).map(summary)});
+    sessions, history: list.history.filter(visible).map(summary)});
 }
 
 function folder(value) {
@@ -149,7 +190,10 @@ function renderFields(fields) {
 function detach() {
   const previous = socket;
   socket = current = lastControls = null;
+  ownerId = mirror = remoteMachine = null;
   assets.clear();
+  for (const finish of previews.values()) finish(null);
+  previews.clear();
   previous?.close();
 }
 
@@ -208,12 +252,26 @@ function open(msg) {
   const id = msg.sessionId;
   const cfg = settings();
   if (!cfg.enabled) return fail('ACP is turned off in Herdr settings.');
-  if (!/^[\w.-]{1,128}$/.test(id) || !agents.some(a => a.id === msg.agent) || cfg.agents[msg.agent] === false) {
+  const pane = mirrors.get(id);
+  const remote = msg.machine && !pane && remoteSessions.find(s => s.machine === msg.machine &&
+    s.agentId === msg.agent && (msg.create
+      ? msg.resumeAcpId && s.acpSessionId === msg.resumeAcpId && s.cwd === msg.cwd
+      : s.id === id));
+  if (!/^[\w.-]{1,128}$/.test(id) || cfg.agents[msg.agent] === false ||
+      (pane ? msg.create || pane.agentId !== msg.agent || pane.machine !== msg.machine
+        : id.startsWith('mirror_') || (msg.machine ? !remote : !agents.some(a => a.id === msg.agent)))) {
     return relay({type: 'gone', sessionId: id});
   }
-  const params = msg.create && {agent: msg.agent, cwd: folder(msg.cwd), resumeAcpId: msg.resumeAcpId || null};
+  const params = msg.create && (remote
+    ? {agent:remote.agentId, machine:remote.machine, cwd:remote.cwd, resumeAcpId:remote.acpSessionId}
+    : {agent:msg.agent, cwd:folder(msg.cwd), resumeAcpId:msg.resumeAcpId || null});
   const pin = params && !params.resumeAcpId && cfg.preferredModels[msg.agent];
-  const query = new URLSearchParams({token: bridge.token, session: id, compact: '1'});
+  const query = new URLSearchParams({token: bridge.token, compact: '1'});
+  if (pane) {
+    query.set('mirror', pane.machine);
+    query.set('pane', pane.pane);
+    if (pane.session) query.set('session', pane.session);
+  } else query.set('session', id);
   if (params) query.set('create', '1');
   const ws = new WebSocket('ws://127.0.0.1:' + bridge.port + '/ws?' + query);
   socket = ws;
@@ -233,6 +291,10 @@ function open(msg) {
     if (socket !== ws) return;
     try {
       const data = JSON.parse(event.data);
+      if (previews.has(data.commandId) && ['ack', 'error'].includes(data.type)) {
+        previews.get(data.commandId)(data.type === 'ack' && data.preview?.asset);
+        return;
+      }
       if (initial.length && data.commandId === 'initial') {
         if (data.type === 'ack') {
           initial.shift();
@@ -245,11 +307,17 @@ function open(msg) {
       }
       if (data.type === 'hello') {
         const s = data.session;
-        if (!s || s.machine || s.id !== id || s.agentId !== msg.agent || !data.commandAcks) {
+        if (!s?.id || s.agentId !== msg.agent || !data.commandAcks ||
+            (pane ? s.machine || (msg.ownerSessionId && msg.ownerSessionId !== s.id)
+              : s.id !== id || (s.machine || '') !== (msg.machine || ''))) {
           detach();
           return relay({type: 'gone', sessionId: id});
         }
+        ownerId = s.id;
+        mirror = pane;
+        remoteMachine = pane?.machine || s.machine;
         current = id;
+        delete data.sessions;
         if (params && !params.resumeAcpId && msg.spaceName) {
           placeChat(msg.spaceName, s).catch(() => {
             if (socket === ws) relay({type:'placement', sessionId:id, error:'Chat opened. Couldn’t add its desktop tab.'});
@@ -271,8 +339,14 @@ function open(msg) {
       } else if (data.type === 'error') {
         data.sessionId = id;
         data.error = String(data.error || 'Request failed').split(bridge.token).join('[redacted]').slice(0, 500);
-      } else if (data.sessionId !== id) return;
+      } else if (!current || data.sessionId !== ownerId) return;
       const fields = data.session || data.delta || data.snapshot;
+      if (pane && ownerId) {
+        if (fields?.id && fields.id !== ownerId) return;
+        data.sessionId = id;
+        if (fields) Object.assign(fields, {id, machine:pane.machine, mirrored:true, ownerSessionId:ownerId});
+        if (data.summary) Object.assign(data.summary, {id, machine:pane.machine, mirrored:true});
+      }
       if (fields) renderFields(fields);
       relay(data);
       if (data.type === 'hello' && initial.length) applyNext();
@@ -298,13 +372,39 @@ async function linkedImage(uri) {
   }
 }
 
+// Only the owner can resolve a link or an asset from its transcript. The
+// mirror validates and caches the image locally before returning an asset.
+function remotePreview(msg) {
+  if (previews.size >= 4) throw Error();
+  const commandId = 'preview_' + require('node:crypto').randomUUID();
+  return new Promise((resolve, reject) => {
+    const finish = asset => {
+      clearTimeout(timer);
+      previews.delete(commandId);
+      if (asset) resolve(asset);
+      else reject(Error('Preview unavailable'));
+    };
+    const timer = setTimeout(() => finish(null), 15000);
+    previews.set(commandId, finish);
+    try {
+      socket.send(JSON.stringify({type:'preview', commandId, sessionId:ownerId,
+        ...msg.uri ? {uri:msg.uri} : {asset:msg.asset}}));
+    } catch { finish(null); }
+  });
+}
+
 async function image(msg) {
+  const source = socket;
   try {
     let asset = msg.asset;
-    if (msg.uri) {
+    if (!msg.uri && !assets.has(asset)) throw Error();
+    if (mirror) asset = await remotePreview(msg);
+    else if (msg.uri) {
+      if (remoteMachine) throw Error();
       const result = await linkedImage(msg.uri);
       asset = result.preview.asset;
-    } else if (!assets.has(asset)) throw Error();
+    }
+    if (socket !== source) return;
     if (!/^data\/acp-previews\/[a-f0-9]{64}\.(png|jpeg|gif|webp)$/.test(asset)) throw Error();
     const file = path.join(app, asset);
     const stat = fs.lstatSync(file);
@@ -314,13 +414,13 @@ async function image(msg) {
     const stream = fs.createReadStream(file, {highWaterMark: 128 * 1024});
     let offset = 0;
     for await (const bytes of stream) {
-      if (current !== msg.sessionId) return;
+      if (socket !== source || current !== msg.sessionId) return;
       relay({type: 'image', sessionId: current, key: msg.key, offset,
         size: stat.size, data: bytes.toString('base64')});
       offset += bytes.length;
     }
     if (!offset || offset !== stat.size) throw Error();
-  } catch { relay({type: 'image', sessionId: msg.sessionId, key: msg.key}); }
+  } catch { if (socket === source) relay({type: 'image', sessionId: msg.sessionId, key: msg.key}); }
 }
 
 function attachments(files) {
@@ -340,7 +440,7 @@ function attachments(files) {
   });
 }
 
-const actions = {prompt: 'text promptId queue', queue: 'action promptId', cancel: '', seen: '', permission: 'requestId optionId cancelled',
+const actions = {prompt: 'text promptId queue steer turnCount', queue: 'action promptId', cancel: '', seen: '', permission: 'requestId optionId cancelled',
   question: 'requestId action content', model: 'modelId', mode: 'modeId', config: 'configId value'};
 
 async function receive(m) {
@@ -360,7 +460,7 @@ async function receive(m) {
   if (!current || m.sessionId !== current || socket?.readyState !== WebSocket.OPEN) return;
   if (m.type === 'image') return image(m);
   if (!Object.hasOwn(actions, m.type)) return;
-  const command = {...pick(m, actions[m.type]), sessionId: current, commandId: m.commandId, type: m.type};
+  const command = {...pick(m, actions[m.type]), sessionId: ownerId, commandId: m.commandId, type: m.type};
   if (m.type === 'prompt') {
     command.attachments = attachments(m.files);
     command.previewImages = true;

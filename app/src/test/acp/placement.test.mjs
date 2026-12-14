@@ -96,3 +96,116 @@ test('skip missing app names and never overwrite an unsupported layout', async (
     return { value: { other: true }, version: 11 };
   }), /Unsupported layout/);
 });
+
+const testClient = () => {
+  const events = [], sockets = [];
+  class Socket {
+    static OPEN = 1;
+    readyState = 1;
+    sent = [];
+    constructor(url) { this.query = new URL(url).searchParams; sockets.push(this); }
+    send(data) { this.sent.push(JSON.parse(data)); }
+    close() { this.readyState = 3; }
+    emit(data) { this.onmessage({data:JSON.stringify(data)}); }
+  }
+  const api = runInNewContext(source + `
+    bridge = {token:'fixture', port:1234};
+    settings = () => ({enabled:true, agents:{}, preferredModels:{}});
+    agents = [{id:'sample'}];
+    ({remotePanes, receive, setPanes: rows => mirrors = new Map(rows.map(p => [p.id, p])),
+      setRemote: rows => remoteSessions = rows, remotePreview});
+  `, {
+    require:createRequire(import.meta.url), process:{env:{},stdin:new PassThrough(),
+      stdout:{write:line => events.push(JSON.parse(line.trim().slice(5)))}},
+    setTimeout(fn,ms) { return globalThis.setTimeout(fn,ms).unref(); }, clearTimeout,
+    WebSocket:Socket, URLSearchParams, Buffer,
+  });
+  return {events, sockets, ...api};
+};
+
+test('remote discovery uses only directly connected layouts and skips nested and disabled chats', async () => {
+  const client = testClient();
+  const host = {state:'connected',target:'studio'};
+  const tab = (id, props) => ({name:'Work',root:{children:[{id,content:{mod:'acp-chat',props}}]}});
+  const read = async (method, params) => {
+    if (method === 'machine.list') return {machines:[
+      {...host,name:'studio'}, {...host,name:'backup'}, {...host,name:'nested',via:'studio'},
+      {...host,name:'temp',temporary:true}, {...host,name:'offline',state:'disconnected'},
+      {...host,name:'busy'},
+    ]};
+    assert.equal(method, 'doc.get');
+    assert.equal(params.name, 'herdr-app');
+    if (params.on === 'busy') throw Error('unavailable');
+    const tabs = [tab('p1',{mode:'chat',agent:'codex',cwd:'/work'}),
+      tab('p2',{agent:'codex',sessionId:'mobile_123'}),tab('p3',{agent:'off'}),
+      tab('x/p4',{agent:'codex'}),tab('p5',{agent:'codex',machine:'other'}),tab('p6',{agent:'codex',mode:'setup'})];
+    return {value:{spaces:[{tabs}]}};
+  };
+  const rows = await client.remotePanes({agents:{off:false}},read);
+  assert.deepEqual(Array.from(rows,r=>r.machine), ['studio','studio','backup','backup']);
+  assert.equal(new Set(rows.map(r=>r.id)).size,4);
+  assert.equal(rows[1].session,'mobile_123');
+  assert.equal(rows[0].id,(await client.remotePanes({agents:{off:false}},read))[0].id);
+  assert.equal(client.sockets.length,0);
+});
+
+test('mirrors translate both directions, fetch previews from the owner and refuse a replacement session', async () => {
+  const {events,sockets,setPanes,receive,remotePreview} = testClient();
+  const row = {machine:'studio',id:'mirror_id',pane:'p1',agentId:'codex'};
+  setPanes([row]);
+  const open = {type:'open',machine:row.machine,sessionId:row.id,agent:row.agentId};
+  const hello = {type:'hello',session:{id:'real',agentId:'codex',revision:4,items:[]},commandAcks:true};
+  await receive(open);
+  const ws = sockets[0];
+  assert.equal(ws.query.get('mirror'),'studio');
+  assert.equal(ws.query.get('pane'),'p1');
+  assert.ok(!ws.query.has('session') && !ws.query.has('create'));
+  ws.emit(hello);
+  assert.equal(events.at(-1).session.id,row.id);
+  assert.equal(events.at(-1).session.ownerSessionId,'real');
+  assert.equal(events.at(-1).session.machine,row.machine);
+  ws.emit({type:'session.delta',sessionId:'foreign',delta:{revision:5}});
+  assert.equal(events.length,1);
+  ws.emit({type:'session.delta',sessionId:'real',delta:{id:'real',revision:5}});
+  assert.equal(events.at(-1).delta.id,row.id);
+  assert.equal(events.at(-1).sessionId,row.id);
+  await receive({type:'prompt',text:'Hi',steer:true,queue:true,promptId:'id',sessionId:row.id,commandId:'c'});
+  assert.equal(ws.sent[0].sessionId,'real');
+  assert.equal(ws.sent[0].steer,true);
+  ws.emit({type:'ack',commandId:'c',sessionId:'real'});
+  assert.equal(events.at(-1).sessionId,row.id);
+  const ready = remotePreview({uri:'/tmp/image.png'});
+  const request = ws.sent.at(-1);
+  assert.equal(request.type,'preview');
+  assert.equal(request.sessionId,'real');
+  ws.emit({type:'ack',commandId:request.commandId,preview:{asset:'file'}});
+  assert.equal(await ready,'file');
+  assert.equal(events.at(-1).commandId,'c');
+  await receive({...open,ownerSessionId:'old'});
+  sockets.at(-1).emit(hello);
+  assert.equal(events.at(-1).type,'gone');
+  for (const change of [{create:true},{machine:'unlisted'},{sessionId:'mirror_missing'}]) {
+    await receive({...open,...change});
+    assert.equal(events.at(-1).type,'gone');
+  }
+  assert.equal(sockets.length,2);
+});
+
+test('remote history resumes only an agent, host and folder present in the directory', async () => {
+  const {events,sockets,setRemote,receive} = testClient();
+  const row = {machine:'studio',id:'old',agentId:'codex',cwd:'/remote-only',acpSessionId:'thread'};
+  const open = {type:'open',agent:'codex',machine:'studio',sessionId:'mobile_next',create:true,
+    cwd:row.cwd,resumeAcpId:'thread'};
+  setRemote([row]);
+  for (const change of [{machine:'other'},{cwd:'/other'},{resumeAcpId:'unknown'}]) {
+    await receive({...open,...change});
+    assert.equal(events.at(-1).type,'gone');
+  }
+  assert.equal(sockets.length,0);
+  await receive(open);
+  sockets[0].onopen();
+  assert.deepEqual(sockets[0].sent[0].params,
+    {machine:'studio',agent:'codex',cwd:'/remote-only',resumeAcpId:'thread'});
+  sockets[0].emit({type:'hello',session:{...row,id:'mobile_next'},commandAcks:true});
+  assert.equal(events.at(-1).session.machine,'studio');
+});
