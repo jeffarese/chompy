@@ -1,0 +1,3 @@
+Open a live Herdr ACP chat or start one from the launcher. Queue messages and attachments while your agent works, see what’s waiting, and remove or resume queued items. Work steps stay collapsed until you tap them. Preview linked screenshots, answer questions, and review approvals in the chat.
+
+For a queue shared across devices and previews of temporary screenshots, update Herdr ACP on your Mac to 1.8.1.

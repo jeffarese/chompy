@@ -139,6 +139,7 @@ import com.jeffarese.rexmobile.model.HomeGrouping
 import com.jeffarese.rexmobile.model.HostConfig
 import com.jeffarese.rexmobile.model.HostConnection
 import com.jeffarese.rexmobile.model.HostState
+import com.jeffarese.rexmobile.model.LaunchMachine
 import com.jeffarese.rexmobile.model.Liveness
 import com.jeffarese.rexmobile.model.PaneId
 import com.jeffarese.rexmobile.model.PanePrompt
@@ -148,6 +149,8 @@ import com.jeffarese.rexmobile.rex.RexCallException
 import com.jeffarese.rexmobile.rex.SessionSummary
 import com.jeffarese.rexmobile.rex.WindowView
 import com.jeffarese.rexmobile.terminal.PromptOption
+import com.jeffarese.rexmobile.ui.acp.AcpHomeEntry
+import com.jeffarese.rexmobile.ui.acp.rememberAcpMachines
 import com.jeffarese.rexmobile.ui.onboarding.Problem
 import com.jeffarese.rexmobile.ui.onboarding.classify
 import com.jeffarese.rexmobile.ui.onboarding.hint
@@ -175,7 +178,10 @@ private val MAX_CONTENT_WIDTH = 640.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, onSettings: () -> Unit = onHosts) {
+fun HomeScreen(
+    model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, onSettings: () -> Unit = onHosts,
+    onAcp: (LaunchMachine, String?, String?) -> Unit = { _, _, _ -> },
+) {
     // Current from the first frame, so a restored scroll position isn't lost to an empty list.
     val hosts by model.hostStates.collectAsState()
     // A preference, not just screen state: it stays as the user left it across launches.
@@ -275,6 +281,7 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
         } else statusFilter = null
     }
 
+    val acpMachines = rememberAcpMachines(hosts, refreshing)
     val stale = rememberStaleHosts(hosts)
     val allAgents = remember(hosts) { agentBoard(hosts.map { (c, st) -> c.config to st }) }
         .filterNot { cleared[it.key]?.hides(it) == true }
@@ -364,6 +371,10 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
                         Spacer(Modifier.width(8.dp))
                         Text("Chompy", style = MaterialTheme.typography.headlineMedium, fontSize = 26.sp, color = Rex.text)
                         Spacer(Modifier.weight(1f))
+                        if (acpMachines.isNotEmpty()) {
+                            AcpHomeEntry(acpMachines) { onAcp(it, null, null) }
+                            Spacer(Modifier.width(6.dp))
+                        }
                         HostCount(online.size, hosts.size, onHosts)
                     }
                 }
@@ -654,6 +665,8 @@ fun HomeScreen(model: AppModel, onOpen: (Target) -> Unit, onHosts: () -> Unit, o
             model = model,
             hosts = hosts,
             onLaunched = onOpen,
+            acpMachines = acpMachines,
+            onAcp = onAcp,
             onHosts = onHosts,
             onDismiss = { launcherSheet = false },
         )

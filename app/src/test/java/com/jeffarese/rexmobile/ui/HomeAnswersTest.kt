@@ -134,8 +134,12 @@ class HomeAnswersTest {
     private fun offers(label: String) = rule.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
     private fun shows(text: String) = rule.onAllNodesWithText(text, substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
+    // The host connects before Home starts ACP discovery. The last socket may be
+    // the short-lived directory listing, which never subscribed to pane events.
+    private val sessionControl get() = rex.controls.first { !it.ended }
+
     private fun statusChanged(bid: String, record: JsonObject) =
-        rex.controls.last().blockEvent(bid, "program_status_changed", buildJsonObject { put("record", record) })
+        sessionControl.blockEvent(bid, "program_status_changed", buildJsonObject { put("record", record) })
 
     @Test
     fun aClaudeCardOffersItsNotificationsAnswersAndPressesTheOneTapped() {
@@ -171,7 +175,7 @@ class HomeAnswersTest {
             put("progress", 40)
             put("updated_at", at)
         })
-        rex.controls.last().blockEvent("b1", "title_changed", buildJsonObject { put("title", "claude: fixing") })
+        sessionControl.blockEvent("b1", "title_changed", buildJsonObject { put("title", "claude: fixing") })
         rule.waitUntil(5_000) { conn().state.value.blocks.let { it["b2"]?.status?.progress == 40 && it["b1"]?.title == "claude: fixing" } }
         rule.waitForIdle()
         assertEquals(listOf("b1"), read.toList())

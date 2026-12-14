@@ -156,6 +156,7 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
     val homeShowPaths = bool(HOME_SHOW_PATHS, true)
     val lastLaunchMachineKey = string(LAST_LAUNCH_MACHINE, "")
     val lastLaunchKind = string(LAST_LAUNCH_KIND, "shell")
+    val launchWithAcp = bool("launch_with_acp", false)
 
     // Old releases stored a single list with no owner. Don't guess which machine it came from.
     fun recentLaunchFolders(machineKey: String): List<String> =

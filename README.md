@@ -97,6 +97,18 @@ rather than guessing from the screen:
   way the terminal reads it. Before pressing one, the app reads the screen again, and presses
   nothing if the question, the command or the options have changed.
 
+## Herdr ACP chats
+
+With Herdr ACP 1.4 or later enabled on the host, tap **ACP** on Home to open a live chat or start one with **New chat**. The host needs Node with WebSocket support and the installed commands in `~/.local/bin`. For discovery, keep a terminal open on the Rex host with file browsing available. Chompy checks for the commands in the directory listing. New terminal windows open in the **Chompy** session in Rex. Pull to refresh after setup.
+
+Turn on **ACP for agents** in the **+** launcher to start chats from a folder. Shells and custom commands still open a terminal. The phone uses the existing connection to talk to a temporary helper on the host. The bridge stays on the loopback interface.
+
+- While an agent works, tap **Queue** beside Stop or use Ctrl/⌘+Enter. Review waiting messages and attachment names above the draft. Tap × to remove an item. Queued messages run in order after the turn and any approvals or questions finish. After a stop or error, tap **Resume**.
+- Herdr ACP 1.8 or later shares the queue across viewers. On older versions, **Queued here** means the phone holds the messages in memory and needs the chat open for delivery.
+- Tap a collapsed work summary to inspect tools and file changes. Answer questions and review approvals above the composer. Tap a linked image to preview it. Herdr ACP 1.8.1 also supports screenshots in the Mac’s temporary folder.
+
+Run the optional mock bridge test with Node 24 on the path and `HERDR_ACP_ROOT` pointing to a Herdr ACP checkout. Run `./gradlew :app:testDebugUnitTest --tests '*AcpClientTest.realBridgeOverStdio'` and `node --test app/src/test/acp/*.test.mjs` from the repository root.
+
 ## Terminal shortcuts
 
 Use **Model** and **Effort** before the first message, then find them in **More keys**. Supported Codex, Claude Code, OpenCode and Gemini CLI menus open as native pickers. Choose **Use terminal** for manual control.

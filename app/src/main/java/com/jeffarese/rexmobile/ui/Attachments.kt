@@ -214,13 +214,26 @@ fun prepare(resolver: ContentResolver, uri: Uri): UploadFile = shrink(readRaw(re
 class RawFile(val name: String, val type: String, val bytes: ByteArray)
 
 /** Read [uri] whole, with its name and type. */
-fun readRaw(resolver: ContentResolver, uri: Uri): RawFile {
+fun readRaw(resolver: ContentResolver, uri: Uri, maxUploadBytes: Long = MAX_UPLOAD_BYTES): RawFile {
     val type = resolver.getType(uri).orEmpty()
     val name = displayName(resolver, uri) ?: "attachment"
     val size = runCatching { resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } }.getOrNull() ?: -1L
-    if (size > MAX_UPLOAD_BYTES) throw IllegalArgumentException("$name is over ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB")
-    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalArgumentException("couldn't open $name")
-    if (bytes.size > MAX_UPLOAD_BYTES) throw IllegalArgumentException("$name is over ${MAX_UPLOAD_BYTES / (1024 * 1024)} MB")
+    if (size > maxUploadBytes) throw IllegalArgumentException("$name is over ${maxUploadBytes / (1024 * 1024)} MB")
+    // Providers can report an unknown or stale length. Stop at the cap
+    // instead of reading an entire video into the process before checking.
+    val bytes = resolver.openInputStream(uri)?.use { input ->
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(32 * 1024)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            if (out.size().toLong() + n > maxUploadBytes) {
+                throw IllegalArgumentException("$name is over ${maxUploadBytes / (1024 * 1024)} MB")
+            }
+            out.write(buffer, 0, n)
+        }
+        out.toByteArray()
+    } ?: throw IllegalArgumentException("couldn't open $name")
     // A keyboard's image may come without a name or extension, which Claude needs to see it as an image.
     val named = if ('.' !in name && type.startsWith("image/")) "$name.${type.removePrefix("image/").substringBefore('+')}" else name
     return RawFile(named, type, bytes)

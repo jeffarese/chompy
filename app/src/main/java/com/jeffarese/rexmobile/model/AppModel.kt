@@ -9,6 +9,7 @@ import androidx.core.content.ContextCompat
 import com.jeffarese.rexmobile.BuildConfig
 import com.jeffarese.rexmobile.UpdateJob
 import com.jeffarese.rexmobile.WatchService
+import com.jeffarese.rexmobile.acp.AcpDrafts
 import com.jeffarese.rexmobile.ui.Palette
 import com.jeffarese.rexmobile.ui.Rex
 import com.jeffarese.rexmobile.ui.Target
@@ -111,6 +112,9 @@ class AppModel(
      * Claude's effort level per block as last known, read from its footer or set from this app;
      * the Claude strip shows it while the screen doesn't. Main thread only.
      */
+    private val chatDrafts = java.util.WeakHashMap<HostConnection, MutableMap<String?, AcpDrafts>>()
+    internal fun acpDrafts(host: HostConnection, machine: String?) =
+        chatDrafts.getOrPut(host) { mutableMapOf() }.getOrPut(machine) { AcpDrafts() }
     internal val startedAgents = HashMap<PaneId, String>()
     internal val efforts = HashMap<PaneId, String>()
 

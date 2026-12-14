@@ -2,6 +2,7 @@ package com.jeffarese.rexmobile.model
 
 import android.os.SystemClock
 import android.util.Log
+import com.jeffarese.rexmobile.acp.AcpTransport
 import com.jeffarese.rexmobile.rex.AttachResult
 import com.jeffarese.rexmobile.rex.BootstrapResult
 import com.jeffarese.rexmobile.rex.ControlConnection
@@ -42,7 +43,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -190,6 +193,7 @@ class HostConnection(
     private val metaReads = Semaphore(4)
 
     val id get() = config.id
+    internal val acp: AcpTransport = RexAcp(this, client, scope)
 
     fun connect() {
         wanted = true
@@ -717,7 +721,12 @@ class HostConnection(
         }.getOrNull()
     }
 
-    suspend fun launchTerminal(request: LaunchRequest): CreatedLaunch {
+    private val launchLock = Mutex()
+
+    suspend fun launchTerminal(request: LaunchRequest): CreatedLaunch =
+        launchLock.withLock { launchWindow(request) }
+
+    private suspend fun launchWindow(request: LaunchRequest): CreatedLaunch {
         val folder = request.folder?.takeIf { it.isNotBlank() }
         val custom = request.customCommand?.trim()?.takeIf { it.isNotEmpty() }
         val label = request.label?.trim()?.takeIf { it.isNotEmpty() }
@@ -742,7 +751,14 @@ class HostConnection(
             }
         }
         val layoutObj = buildJsonObject { put("block", blockObj) }
-        val existingSid = request.sessionId ?: _state.value.sessions.firstOrNull()?.sessionId
+        // The event stream can lag behind a second launch. Ask Rex inside
+        // the lock so both windows land in the same named session.
+        val spaceName = request.spaceName?.takeIf { it.isNotBlank() }
+        val existingSid = request.sessionId ?: if (spaceName == null) {
+            _state.value.sessions.firstOrNull()?.sessionId
+        } else {
+            ready().callAs<SessionList>("session.list").sessions.orEmpty().firstOrNull { it.label == spaceName }?.sessionId
+        }
         if (existingSid != null) {
             val res = call("session.new_window", buildJsonObject {
                 put("session_id", existingSid)
@@ -755,7 +771,7 @@ class HostConnection(
             return CreatedLaunch(existingSid, wid, bid)
         }
         val res = call("session.create", buildJsonObject {
-            if (label != null) put("label", label)
+            (spaceName ?: label)?.let { put("label", it) }
             putJsonArray("initial_windows") {
                 add(buildJsonObject {
                     if (label != null) put("window_label", label)

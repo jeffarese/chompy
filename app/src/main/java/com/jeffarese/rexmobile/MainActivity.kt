@@ -35,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import android.graphics.Color as AndroidColor
 import com.jeffarese.rexmobile.model.Appearance
+import com.jeffarese.rexmobile.model.HostConnection
+import com.jeffarese.rexmobile.model.LaunchMachine
 import com.jeffarese.rexmobile.model.Notifier
 import com.jeffarese.rexmobile.ui.AlertBanner
 import com.jeffarese.rexmobile.ui.CrashScreen
@@ -46,6 +48,7 @@ import com.jeffarese.rexmobile.ui.RexTheme
 import com.jeffarese.rexmobile.ui.SettingsScreen
 import com.jeffarese.rexmobile.ui.Target
 import com.jeffarese.rexmobile.ui.TerminalScreen
+import com.jeffarese.rexmobile.ui.acp.AcpScreen
 import com.jeffarese.rexmobile.ui.onboarding.FirstRun
 import com.jeffarese.rexmobile.ui.onboarding.OnboardingScreen
 import kotlinx.coroutines.CancellationException
@@ -58,6 +61,7 @@ private sealed interface Screen {
     data object Home : Screen
     data object Settings : Screen
     data object Hosts : Screen
+    data class Acp(val host: HostConnection, val machine: LaunchMachine, val folder: String?, val agent: String?) : Screen
     data class Terminal(val target: Target) : Screen
 }
 
@@ -230,6 +234,9 @@ class MainActivity : ComponentActivity() {
                                 HomeScreen(
                                     model, onOpen = { push(Screen.Terminal(it)) }, onHosts = { push(Screen.Hosts) },
                                     onSettings = { push(Screen.Settings) },
+                                    onAcp = { machine, folder, agent ->
+                                        model.connection(machine.hostId)?.let { push(Screen.Acp(it, machine, folder, agent)) }
+                                    },
                                 )
                             }
                             Screen.Settings -> SettingsScreen(
@@ -237,6 +244,7 @@ class MainActivity : ComponentActivity() {
                                 onShowWelcome = { push(Screen.Welcome) },
                             )
                             Screen.Hosts -> HostsScreen(model, onBack = ::pop)
+                            is Screen.Acp -> AcpScreen(model, s.host, s.machine, s.folder, s.agent, onBack = ::pop)
                             // Finishing or skipping lands on Home, whether it opened at launch or from Settings.
                             Screen.Welcome -> OnboardingScreen(model, onDone = {
                                 firstRun.markDone()

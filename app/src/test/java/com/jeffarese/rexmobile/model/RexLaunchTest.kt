@@ -22,6 +22,52 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 
 class RexLaunchTest {
+    @Test fun appLaunchCreatesChompyOnceThenReusesItInsteadOfFirstSession() = runBlocking {
+        val rex = FakeRex("b1")
+        val created = CopyOnWriteArrayList<JsonObject>()
+        val windows = CopyOnWriteArrayList<JsonObject>()
+        rex.handle = { method, payload ->
+            when {
+                method == "session.create" -> {
+                    created += payload
+                    CompletableFuture.completedFuture(buildJsonObject {
+                        put("session_id", "mobile")
+                        putJsonArray("initial_windows") { add(buildJsonObject {
+                            put("window_id", "first")
+                            putJsonArray("block_ids") { add(JsonPrimitive("b-new")) }
+                        }) }
+                    })
+                }
+                method == "session.list" && created.isNotEmpty() -> CompletableFuture.completedFuture(buildJsonObject {
+                    putJsonArray("sessions") {
+                        add(buildJsonObject { put("session_id", "s1"); put("label", "Personal") })
+                        add(buildJsonObject { put("session_id", "mobile"); put("label", "Chompy") })
+                    }
+                })
+                method == "session.new_window" -> {
+                    windows += payload
+                    CompletableFuture.completedFuture(buildJsonObject { put("window_id", "second") })
+                }
+                else -> rex.answer(method, payload)
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val host = HostConnection(HostConfig(id = "h1", label = "Mac", url = "https://studio.test"),
+            client = rex, scope = scope, onAlert = {})
+        try {
+            host.connect()
+            withTimeout(5_000) { host.state.first { it.status == ConnStatus.ONLINE } }
+            val request = LaunchRequest(folder = "/app", kind = LaunchKind.CODEX, spaceName = "Chompy")
+            assertEquals("first", host.launchTerminal(request).windowId)
+            assertEquals("second", host.launchTerminal(request).windowId)
+            assertEquals("Chompy", created.single().str("label"))
+            assertEquals("mobile", windows.single().str("session_id"))
+        } finally {
+            host.disconnect()
+            scope.cancel()
+        }
+    }
+
     @Test
     fun launchTerminalPassesFolderAndAgentOrBashOptionsToRex() = runBlocking {
         val rex = FakeRex("b1")

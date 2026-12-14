@@ -1,0 +1,2 @@
+# Each row of the ACP welcome animation is 62 columns wide.
+app/src/main/assets/acp-glyphs.txt whitespace=-blank-at-eol

@@ -23,6 +23,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,7 +61,17 @@ class LauncherSafetyTest {
 
     private fun show() {
         rex.handle = { method, payload ->
-            if (method == "session.new_window") {
+            if (method == "session.list") {
+                // Exercise the new-window path with the app session already open.
+                CompletableFuture.completedFuture(buildJsonObject {
+                    putJsonArray("sessions") {
+                        add(buildJsonObject {
+                            put("session_id", "s1")
+                            put("label", "Chompy")
+                        })
+                    }
+                })
+            } else if (method == "session.new_window") {
                 requested += payload.obj("layout")?.obj("block")?.obj("options")?.str("cwd").orEmpty()
                 response
             } else rex.answer(method, payload)
@@ -130,6 +141,7 @@ class LauncherSafetyTest {
         response.complete(buildJsonObject { put("window_id", "w2") })
         rule.waitUntil(5_000) { opened.isNotEmpty() }
         assertEquals(studio.id, opened.single().hostId)
+        assertEquals("s1", opened.single().sessionId)
         assertEquals("w2", opened.single().windowId)
         assertEquals(listOf("/Users/alex/My Project"), requested.toList())
         assertEquals(studio.id, model.settings.lastLaunchMachineKey.value)

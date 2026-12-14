@@ -41,6 +41,7 @@ data class LaunchRequest(
     val customCommand: String? = null,
     val sessionId: String? = null,
     val label: String? = null,
+    val spaceName: String? = null,
 )
 
 data class CreatedLaunch(

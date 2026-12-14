@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -49,11 +50,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +117,8 @@ fun NewLauncherSheet(
     onLaunched: (Target) -> Unit,
     onHosts: () -> Unit,
     onDismiss: () -> Unit,
+    acpMachines: List<LaunchMachine> = emptyList(),
+    onAcp: (LaunchMachine, String, String) -> Unit = { _, _, _ -> },
 ) {
     val scope = rememberCoroutineScope()
     val haptics = rememberViewHaptics()
@@ -143,7 +149,11 @@ fun NewLauncherSheet(
         skipPartiallyExpanded = true, confirmValueChange = { !launching || it != SheetValue.Hidden },
     )
     val destination = launchPath(folder).takeUnless { it.isBlank() || it == "~" }
-    val pathOk = folder.isBlank() || validFolder(launchPath(folder))
+    val preferAcp by model.settings.launchWithAcp.flow.collectAsState()
+    val acpAvailable = machine != null && acpMachines.any { it.key == machine.key }
+    val acp = acpAvailable && preferAcp && kind.isAgent
+    val pathOk = (folder.isBlank() || validFolder(launchPath(folder))) &&
+        (!acp || destination == null || destination.startsWith("/") || destination.startsWith("~/"))
     val ready = active && !launching && !browsing && pathOk && (kind != LaunchKind.CUSTOM || command.isNotBlank())
 
     fun choose(path: String) {
@@ -160,10 +170,21 @@ fun NewLauncherSheet(
             error = "Machine unavailable. Choose a connected machine."
             return
         }
+        if (acp) {
+            launching = true
+            focus.clearFocus()
+            haptics.confirm()
+            model.settings.lastLaunchMachineKey.value = machine.key
+            model.settings.lastLaunchKind.value = kind.id
+            onDismiss()
+            onAcp(machine, destination ?: "~", kind.id)
+            return
+        }
         // Capture every field before suspension. No edit, IME action or double tap can alter this request.
         val request = LaunchRequest(
             remoteMachine = machine.remoteMachine, folder = destination, kind = kind,
             customCommand = command.trim().takeIf { kind == LaunchKind.CUSTOM && it.isNotBlank() },
+            spaceName = "Chompy",
         )
         launching = true
         error = null
@@ -198,7 +219,7 @@ fun NewLauncherSheet(
                 Column(Modifier.weight(1f, fill = browsing).verticalScroll(rememberScrollState())) form@{
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            "New terminal", color = Rex.text, fontSize = 21.sp,
+                            if (acp) "New ACP chat" else "New terminal", color = Rex.text, fontSize = 21.sp,
                             fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f),
                         )
                         IconButton(enabled = !launching, onClick = onDismiss) { Icon(Icons.Outlined.Close, "Close", tint = Rex.textDim) }
@@ -246,14 +267,35 @@ fun NewLauncherSheet(
                             folder, "Folder", "Home folder (~)", enabled = !launching && machine != null,
                             onChange = { folder = it; browsing = false; error = null },
                         )
-                        if (!pathOk) Text("Enter a folder path on one line.", color = Rex.error, fontSize = 13.sp)
+                        if (!pathOk) Text(if (acp) "Use an absolute path or start with ~/." else "Enter a folder path on one line.", color = Rex.error, fontSize = 13.sp)
                         FolderChips("Recent", shortcuts.recent, folder, !launching, ::choose)
                         FolderChips("Open", shortcuts.active, folder, !launching, ::choose)
                         if (browsing && active) {
                             FolderBrowser(conn, machine, destination, enabled = !launching, onChoose = ::choose)
                         }
                     }
-                    SectionLabel("START", Modifier.padding(top = 17.dp, bottom = 9.dp))
+                    Row(Modifier.fillMaxWidth().padding(top = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                        SectionLabel("START", Modifier.weight(1f))
+                        if (acpAvailable) {
+                            Row(
+                                Modifier.toggleable(preferAcp, enabled = !launching, role = Role.Switch) {
+                                    model.settings.launchWithAcp.value = it
+                                }.heightIn(min = 48.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("ACP for agents", color = Rex.text, fontSize = 14.sp)
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = preferAcp, onCheckedChange = null, enabled = !launching,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Rex.onAccent, checkedTrackColor = Rex.accent,
+                                        uncheckedThumbColor = Rex.textDim, uncheckedTrackColor = Rex.surfaceHigh,
+                                        uncheckedBorderColor = Rex.divider,
+                                    ),
+                                )
+                            }
+                        }
+                    }
                     LaunchKinds(kind, enabled = !launching) { kind = it; error = null }
                     if (kind == LaunchKind.CUSTOM) {
                         Spacer(Modifier.height(9.dp))
@@ -278,7 +320,7 @@ fun NewLauncherSheet(
                         }
                     }
                 } else if (machines.isNotEmpty()) {
-                    LaunchFooter(machine, destination, kind, ready, launching, compact, onLaunch = ::launchNow)
+                    LaunchFooter(machine, destination, kind, ready, launching, compact, acp, onLaunch = ::launchNow)
                 }
             }
         }
@@ -385,7 +427,7 @@ private fun FolderChips(
 }
 
 @Composable
-private fun FolderBrowser(
+internal fun FolderBrowser(
     conn: HostConnection, machine: LaunchMachine, initialPath: String?, enabled: Boolean, onChoose: (String) -> Unit,
 ) {
     var path by remember { mutableStateOf(initialPath) }
@@ -505,7 +547,7 @@ private fun LaunchKinds(kind: LaunchKind, enabled: Boolean, onClick: (LaunchKind
 
 @Composable
 private fun LaunchFooter(
-    machine: LaunchMachine?, folder: String?, kind: LaunchKind, enabled: Boolean, launching: Boolean, compact: Boolean,
+    machine: LaunchMachine?, folder: String?, kind: LaunchKind, enabled: Boolean, launching: Boolean, compact: Boolean, acp: Boolean,
     onLaunch: () -> Unit,
 ) {
     if (machine != null) {
@@ -529,7 +571,7 @@ private fun LaunchFooter(
         LaunchKind.SHELL -> "Open Shell"
         LaunchKind.BASH -> "Open Bash"
         LaunchKind.CUSTOM -> "Run command"
-        else -> "Start ${kind.label}"
+        else -> if (acp) "Chat with ${kind.label} via ACP" else "Start ${kind.label}"
     }
     Button(
         onClick = onLaunch, enabled = enabled, shape = RoundedCornerShape(16.dp),
