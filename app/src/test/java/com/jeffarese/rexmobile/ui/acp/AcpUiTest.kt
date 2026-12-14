@@ -330,6 +330,61 @@ class AcpUiTest {
         assertEquals(1, writes.count { it.string("type") == "prompt" })
     }
 
+    @Test fun streamingUpdatesTheVisibleRowAndExpandingWorkUsesTheLatestOutput() {
+        render("""{"id":"t","type":"tool","index":0,"status":"running","verb":"Build","output":"🌍"},
+            {"id":"a","type":"assistant","index":1,"text":"First"}""", ""","workingSince":100""")
+        val before = client.paneSession
+        rule.onNodeWithText("First").assertIsDisplayed()
+        emit("""{"type":"session.delta","sessionId":"chat","delta":{"revision":2,
+            "items":[{"id":"t","type":"tool","index":0,"status":"running","verb":"Build","outputOffset":2,"output":" next"},
+            {"id":"a","type":"assistant","index":1,"textOffset":5,"text":" line"}]}}""")
+        waitFor { client.session?.revision == 2L }
+        assertSame(before, client.paneSession)
+        rule.onNodeWithText("First line").assertIsDisplayed()
+        rule.onNodeWithText("🌍 next").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Show work").performClick()
+        rule.onNodeWithText("Build").performClick()
+        rule.onNodeWithText("🌍 next").assertIsDisplayed()
+        emit("""{"type":"session.delta","sessionId":"chat","delta":{"revision":3,"items":[
+            {"id":"t","type":"tool","index":0,"status":"done","verb":"Build","outputOffset":7,"output":"!"}]}}""")
+        waitFor { client.session?.revision == 3L }
+        rule.onNodeWithText("🌍 next!").assertIsDisplayed()
+        rule.onNodeWithText("Worked").assertIsDisplayed()
+    }
+
+    @Test fun transcriptFollowsGrowingTextUntilTheReaderScrollsAway() {
+        render("""{"id":"a","type":"assistant","index":0,"text":"First"}""", ""","workingSince":100""")
+        val lines = (1..55).joinToString("\n\n") { "Line $it" }
+        fun update(revision: Int, text: String) {
+            emit("""{"type":"session.delta","sessionId":"chat","delta":{"revision":$revision,
+                "items":[{"id":"a","type":"assistant","index":0,"text":${JsonPrimitive(text)}}]}}""")
+            waitFor { client.session?.revision == revision.toLong() }
+            rule.waitForIdle()
+        }
+        update(2, lines)
+        rule.onNodeWithText("Line 55").assertIsDisplayed()
+        rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() }
+        rule.onNodeWithText("Latest").assertIsDisplayed()
+        update(3, lines + "\n\nLast paragraph")
+        rule.onNodeWithText("Last paragraph").assertIsNotDisplayed()
+        rule.onNodeWithText("Latest").performClick()
+        rule.onNodeWithText("Last paragraph").assertIsDisplayed()
+    }
+
+    @Test fun metricTableFitsNarrowScreensWithAlignedUnbrokenHeaders() {
+        val table = "| Metric | Previous | Now |\n| --- | ---: | ---: |\n" +
+            "| Older message widgets rebuilt in a 500-turn chat | 315–385 | 126–139 |\n" +
+            "| Bridge CPU time for streaming tool output | 165 ms | 125 ms |"
+        render("""{"id":"a","type":"assistant","index":0,"text":${JsonPrimitive(table)}}""")
+        val previous = rule.onNodeWithText("Previous").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val now = rule.onNodeWithText("Now").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(now.height, previous.height, 1f)
+        val range = rule.onNodeWithText("315–385").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(previous.right, range.right, 1f)
+        assertEquals(previous.height, range.height, 1f)
+        rule.onNodeWithText("125 ms").assertIsDisplayed()
+    }
+
     @Test fun transcriptIncludesWorkPlanAndFileEdits() {
         render("""{"id":"u","type":"user","index":0,"text":"Change the default spacing in the app."},
             {"id":"think","type":"thought","index":1,"text":"Checking project files…","endedAt":123},

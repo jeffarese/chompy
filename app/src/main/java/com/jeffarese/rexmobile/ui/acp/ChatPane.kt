@@ -48,7 +48,7 @@ internal fun ChatPane(
     onRetry: () -> Unit, onNew: () -> Unit, onSwitch: (String?) -> Unit, onSettings: () -> Unit,
     onHistory: () -> Unit = {},
 ) {
-    val session = client.session
+    val session = client.paneSession
     val isNew = session?.items.isNullOrEmpty() && (chat.warmup || chat.acpId.isBlank() && !chat.live)
     val empty = chat.machine.isEmpty() && session?.items.isNullOrEmpty() && (isNew || session != null && !session.meta.flag("resumed"))
     val agent = client.directory?.agent(chat.agent)

@@ -13,13 +13,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
@@ -49,7 +51,24 @@ internal data class Block(val type: String, val text: String, val info: String =
 private val heading = Regex("""^(#{1,6})\s+(.+)$""")
 private val bullet = Regex("""^(\s*)[-+*]\s+""")
 private val fence = Regex("""^\s*(`{3,}|~{3,})(.*)$""")
-private val separator = Regex("""^\s*\|?[\s:|-]*---[\s:|-]*\|[\s:|-]*$""")
+private val dividerCell = Regex(""":?-+:?""")
+
+internal fun tableCells(line: String): List<String> = buildList {
+    val source = line.trim().removePrefix("|")
+    val cell = StringBuilder()
+    var i = 0
+    while (i < source.length) {
+        val c = source[i++]
+        when {
+            c == '\\' && source.getOrNull(i) == '|' -> cell.append(source[i++])
+            c == '|' -> { add(cell.toString().trim()); cell.clear() }
+            else -> cell.append(c)
+        }
+    }
+    if (cell.isNotEmpty() || !source.endsWith('|')) add(cell.toString().trim())
+}
+
+private fun tableDivider(line: String) = '|' in line && '-' in line && tableCells(line).all(dividerCell::matches)
 
 /** Keep fenced code, including an incomplete streaming fence, out of inline link parsing. */
 internal fun markdownBlocks(text: String): List<Block> = buildList {
@@ -81,12 +100,12 @@ internal fun markdownBlocks(text: String): List<Block> = buildList {
             line.isBlank() -> flush()
             line.trim() in listOf("---", "***", "___") -> { flush(); add(Block("rule", "")) }
             line.startsWith("> ") -> { flush(); add(Block("quote", line.removePrefix("> "))) }
-            '|' in line && i < lines.size && separator.matches(lines[i]) -> {
+            '|' in line && i < lines.size && tableDivider(lines[i]) -> {
                 flush()
-                i++
+                val divider = lines[i++]
                 val rows = mutableListOf(line)
                 while (i < lines.size && '|' in lines[i]) rows += lines[i++]
-                add(Block("table", rows.joinToString("\n")))
+                add(Block("table", rows.joinToString("\n"), divider))
             }
             else -> {
                 val prefix = bullet.find(line)
@@ -152,7 +171,7 @@ internal fun proseLinks(text: String): List<Destination> {
 }
 
 @Composable
-private fun StyledText(block: Block) {
+private fun StyledText(block: Block, modifier: Modifier = Modifier, align: TextAlign? = null, header: Boolean = false) {
     val color = style.accent
     val viewer = LocalMedia.current
     val palette = Rex.palette
@@ -183,12 +202,13 @@ private fun StyledText(block: Block) {
     }
     val heading = block.type == "heading"
     val quote = block.type == "quote"
-    val size = style.size + if (heading) maxOf(1, 6 - block.info.length * 2) else 0
+    val size = style.size + if (heading) maxOf(1, 6 - block.info.length * 2) else if (align != null) -2 else 0
     Text(
         body, color = if (quote) Rex.textDim else Rex.text, fontSize = size.sp, lineHeight = 1.46.em,
-        fontFamily = if (style.console) Rex.mono else null, fontWeight = if (heading) FontWeight.SemiBold else FontWeight.Normal,
-        modifier = if (quote) Modifier.fillMaxWidth().background(color.copy(.08f), RoundedCornerShape(10.dp)).padding(10.dp)
-            else Modifier,
+        fontFamily = if (style.console) Rex.mono else null, fontWeight = if (heading || header) FontWeight.SemiBold else FontWeight.Normal,
+        textAlign = align,
+        modifier = if (quote) modifier.fillMaxWidth().background(color.copy(.08f), RoundedCornerShape(10.dp)).padding(10.dp)
+            else modifier,
     )
 }
 
@@ -203,7 +223,7 @@ internal fun Markdown(text: String) {
                 when (block.type) {
                     "rule" -> HorizontalDivider(color = Rex.divider)
                     "code" -> CodeBlock(block.text, block.info)
-                    "table" -> MarkdownTable(block.text)
+                    "table" -> MarkdownTable(block)
                     else -> StyledText(block)
                 }
             }
@@ -213,19 +233,75 @@ internal fun Markdown(text: String) {
 }
 
 @Composable
-private fun MarkdownTable(text: String) {
-    val rows = remember(text) { text.lines().map { it.trim().trim('|').split('|').map(String::trim) } }
-    val columns = rows.maxOfOrNull { it.size }?.coerceAtMost(24) ?: return
-    Column(Modifier.fillMaxWidth().panel(12.dp).horizontalScroll(rememberScrollState())) {
-        for ((i, row) in rows.take(100).withIndex()) {
-            Row(Modifier.background(if (i == 0) Rex.text.copy(alpha = .07f) else Color.Transparent)) {
-                for (col in 0 until columns) {
-                    Text(row.getOrNull(col).orEmpty(), modifier = Modifier.width(144.dp).padding(10.dp),
-                        fontSize = (style.size - 2).sp, color = Rex.text, fontWeight = if (i == 0) FontWeight.SemiBold else FontWeight.Normal)
-                }
+private fun MarkdownTable(block: Block) {
+    val rows = remember(block.text) { block.text.lineSequence().take(100).map(::tableCells).toList() }
+    val alignments = remember(block.info) {
+        tableCells(block.info).map {
+            when {
+                !it.endsWith(':') -> TextAlign.Start
+                it.startsWith(':') -> TextAlign.Center
+                else -> TextAlign.End
             }
         }
     }
+    val columns = (rows.maxOfOrNull { it.size } ?: return).coerceIn(1, 24)
+    Layout(modifier = Modifier.fillMaxWidth().panel(12.dp).horizontalScroll(rememberScrollState()), content = {
+        Box(Modifier.background(Rex.text.copy(alpha = .07f)))
+        rows.forEachIndexed { index, cells ->
+            repeat(columns) { col ->
+                StyledText(Block("cell", cells.getOrNull(col).orEmpty()), Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    alignments.getOrNull(col) ?: TextAlign.Start, header = index == 0)
+            }
+        }
+    }) { children, constraints ->
+        val cells = children.drop(1)
+        val preferred = IntArray(columns) { 44.dp.roundToPx() }
+        val minimum = IntArray(columns) { 108.dp.roundToPx() }
+        cells.forEachIndexed { index, cell ->
+            val col = index % columns
+            val width = cell.maxIntrinsicWidth(Constraints.Infinity) + 1
+            preferred[col] = maxOf(preferred[col], minOf(width, 320.dp.roundToPx()))
+            if (index < columns) minimum[col] = maxOf(minimum[col], minOf(width, 200.dp.roundToPx()))
+        }
+        val widths = columnWidths(preferred, minimum, constraints.minWidth)
+        val heights = IntArray(rows.size)
+        val placed = cells.mapIndexed { index, cell ->
+            cell.measure(Constraints.fixedWidth(widths[index % columns])).also {
+                heights[index / columns] = maxOf(heights[index / columns], it.height)
+            }
+        }
+        val width = widths.sum()
+        val header = children.first().measure(Constraints.fixed(width, heights.first()))
+        layout(width, heights.sum()) {
+            header.placeRelative(0, 0)
+            var y = 0
+            for (r in rows.indices) {
+                var x = 0
+                for (col in widths.indices) {
+                    placed[r * columns + col].placeRelative(x, y)
+                    x += widths[col]
+                }
+                y += heights[r]
+            }
+        }
+    }
+}
+
+// Keep short headers and values together. Only columns with space to give
+// wrap, then the table scrolls if even those minima exceed the viewport.
+internal fun columnWidths(preferred: IntArray, minimum: IntArray, viewport: Int): IntArray {
+    val widths = IntArray(preferred.size) { minOf(preferred[it], minimum[it]) }
+    var available = (viewport - widths.sum()).coerceAtLeast(0)
+    var flexible = preferred.sum() - widths.sum()
+    for (col in widths.indices) {
+        val room = preferred[col] - widths[col]
+        val extra = if (flexible == 0) available / (widths.size - col)
+            else (available.toLong() * room / flexible).toInt()
+        widths[col] += extra
+        available -= extra
+        flexible -= room
+    }
+    return widths
 }
 
 @Composable

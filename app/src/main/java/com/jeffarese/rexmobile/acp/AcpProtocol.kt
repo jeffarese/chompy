@@ -98,20 +98,83 @@ internal data class AcpDirectory(
     }
 }
 
+// Keep old revisions immutable for Compose. A streaming row normally changes
+// just the last page, even in a chat with thousands of completed messages.
+private const val PAGE_SIZE = 64
+private class TranscriptItems private constructor(
+    private val pages: List<List<JsonObject>>,
+    override val size: Int,
+) : AbstractList<JsonObject>(), RandomAccess {
+    constructor(items: List<JsonObject>) : this(items.chunked(PAGE_SIZE), items.size)
+
+    override fun get(index: Int) = pages[index / PAGE_SIZE][index % PAGE_SIZE]
+
+    fun patch(changes: List<JsonObject>): TranscriptItems {
+        if (changes.isEmpty()) return this
+        val next = pages.toMutableList()
+        var count = size
+        var pageIndex = -1
+        var page = mutableListOf<JsonObject>()
+        // A single event can append and edit several non-adjacent rows.
+        for (row in if (changes.size == 1) changes else changes.sortedBy { it.number("index") }) {
+            val position = requireNotNull(row.number("index"))
+            require(position in 0..count.toLong() && row.string("id").isNotEmpty())
+            val index = position.toInt()
+            if (index / PAGE_SIZE != pageIndex) {
+                pageIndex = index / PAGE_SIZE
+                page = next.getOrNull(pageIndex)?.toMutableList() ?: ArrayList(PAGE_SIZE)
+                if (pageIndex == next.size) next.add(page) else next[pageIndex] = page
+            }
+            val slot = index % PAGE_SIZE
+            val old = page.getOrNull(slot)
+            require(old == null || (row.string("id") == old.string("id") && row.string("type") == old.string("type")))
+            val updated = when {
+                "outputOffset" in row -> {
+                    require(row.string("type") == "tool" && "textOffset" !in row)
+                    row.appendSuffix(old, "output", "outputOffset")
+                }
+                "textOffset" in row -> {
+                    require(row.string("type") == "assistant" || row.string("type") == "thought")
+                    row.appendSuffix(old, "text", "textOffset")
+                }
+                else -> row
+            }
+            if (old == null) { page.add(updated); count++ } else page[slot] = updated
+        }
+        return TranscriptItems(next, count)
+    }
+
+    private fun JsonObject.appendSuffix(old: JsonObject?, field: String, offset: String): JsonObject {
+        // Both Node and Kotlin count UTF-16 code units, including surrogate pairs.
+        val previous = requireNotNull(old?.get(field) as? JsonPrimitive)
+        val suffix = requireNotNull(get(field) as? JsonPrimitive)
+        require(previous.isString && suffix.isString && number(offset) == previous.content.length.toLong())
+        val merged = if (suffix.content.isEmpty()) previous else JsonPrimitive(previous.content + suffix.content)
+        return JsonObject(toMutableMap().apply { remove(offset); put(field, merged) })
+    }
+}
+
 /**
  * The compact 1.4 stream is an indexed patch log. An absent field means
  * unchanged, while an explicit null clears the old value (including approvals).
  * On any gap discard this stream and wait for an authoritative hello.
  */
-internal class AcpSession private constructor(val meta: JsonObject, val items: List<JsonObject>) {
+internal class AcpSession private constructor(
+    val meta: JsonObject,
+    private val transcript: TranscriptItems,
+    val paneChanged: Boolean = true,
+    // Row types and indices stay fixed until an authoritative snapshot.
+    val snapshotKey: Any = Any(),
+) {
+    val items: List<JsonObject> get() = transcript
     val id = meta.string("id")
     val revision = requireNotNull(meta.number("revision"))
     val status = meta.string("status")
     val permission = meta.obj("pendingPermission")
     val question = meta.obj("pendingQuestion")
     val request get() = permission ?: question
-    val plan = meta.obj("plan")?.rows("entries").orEmpty()
-    val controls = meta.rows("controls")
+    val plan by lazy { meta.obj("plan")?.rows("entries").orEmpty() }
+    val controls by lazy { meta.rows("controls") }
     val supportsQueue get() = meta["promptQueue"] is JsonArray
     val queuePaused get() = meta.flag("queuePaused")
     val queuedMessages by lazy {
@@ -123,8 +186,8 @@ internal class AcpSession private constructor(val meta: JsonObject, val items: L
 
     fun containsPrompt(id: String) = queuedMessages.any { it.promptId == id } || items.any { it.string("promptId") == id }
 
-    val busy get() = status in listOf("working", "cancelling") || meta.number("workingSince") != null
-    val ready get() = !meta.flag("disconnected") && status !in listOf("closed", "starting", "cancelling")
+    val busy get() = status == "working" || status == "cancelling" || meta.number("workingSince") != null
+    val ready get() = !meta.flag("disconnected") && status != "closed" && status != "starting" && status != "cancelling"
     val canPrompt get() = ready && !busy && request == null
     val canSteer get() = ready && busy && request == null && meta.flag("supportsSteering")
 
@@ -133,27 +196,17 @@ internal class AcpSession private constructor(val meta: JsonObject, val items: L
         val delta = requireNotNull(event.obj("delta"))
         require("id" !in delta || delta.string("id") == id)
         require(delta.number("revision") == revision + 1)
-        val changes = delta.rows("items")
-        val next = if (changes.isEmpty()) items else {
-            val rows = items.toMutableList()
-            // The bridge may coalesce updates to several, non-adjacent rows.
-            for (row in changes.sortedBy { it.number("index") }) {
-                val index = requireNotNull(row.number("index"))
-                require(index in 0..rows.size.toLong() && row.string("id").isNotEmpty())
-                val old = rows.getOrNull(index.toInt())
-                require(old == null || (row.string("id") == old.string("id") && row.string("type") == old.string("type")))
-                val updated = if ("textOffset" in row) {
-                    require(old != null)
-                    val previous = old.string("text")
-                    // JS .length and String.length both count UTF-16 code units.
-                    require(row.number("textOffset") == previous.length.toLong())
-                    JsonObject(row - "textOffset" + ("text" to JsonPrimitive(previous + row.string("text"))))
-                } else row
-                if (old == null) rows.add(updated) else rows[index.toInt()] = updated
-            }
-            rows
+        val next = transcript.patch(delta.rows("items"))
+        // The busy header replaces the usage meter. Keep exact values in
+        // the stream, but only invalidate controls when visible state changes.
+        var paneChanged = next.size != items.size || (request != null && next !== transcript)
+        val fields = meta.toMutableMap()
+        for ((key, value) in delta) {
+            if (key == "items" || meta[key] == value) continue
+            fields[key] = value
+            if (key != "revision" && key != "updatedAt" && !(key == "usage" && busy)) paneChanged = true
         }
-        return AcpSession(JsonObject(meta + (delta - "items")), next)
+        return AcpSession(JsonObject(fields), next, paneChanged, snapshotKey)
     }
 
     companion object {
@@ -163,7 +216,7 @@ internal class AcpSession private constructor(val meta: JsonObject, val items: L
             items.forEachIndexed { index, item ->
                 require(item.number("index") == index.toLong() && item.string("id").isNotBlank())
             }
-            return AcpSession(JsonObject(fields - "items"), items)
+            return AcpSession(JsonObject(fields - "items"), TranscriptItems(items))
         }
     }
 }

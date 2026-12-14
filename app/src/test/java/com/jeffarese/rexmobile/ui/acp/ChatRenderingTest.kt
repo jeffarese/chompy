@@ -42,6 +42,18 @@ class ChatRenderingTest {
         assertEquals("table", table.single().type)
     }
 
+    @Test fun tablesKeepShortHeadersAndValuesTogetherAndAllowOverflow() {
+        assertEquals(listOf("a|b", "", "c"), tableCells("""| a\|b | | c |"""))
+        val table = markdownBlocks("Metric | Previous | Now\n--- | ---: | :---:\nCPU | 165 ms | 125 ms").single()
+        assertEquals("table", table.type)
+        assertEquals(listOf("---", "---:", ":---:"), tableCells(table.info))
+        val ideal = intArrayOf(320, 96, 78)
+        val min = intArrayOf(108, 108, 108)
+        assertArrayEquals(intArrayOf(186, 96, 78), columnWidths(ideal, min, 360))
+        assertArrayEquals(intArrayOf(108, 96, 78), columnWidths(ideal, min, 220))
+        assertEquals(600, columnWidths(ideal, min, 600).sum())
+    }
+
     @Test fun workGroupsStopAtEachMessageOrQuestion() {
         val entries = listOf("user", "thought", "tool", "answer", "tool", "assistant").map {
             buildJsonObject { put("type", it) }

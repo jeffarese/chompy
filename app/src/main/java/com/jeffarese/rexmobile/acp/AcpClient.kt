@@ -147,8 +147,17 @@ internal class AcpClient(
     private var listing: AcpDirectory? = null
     var target by mutableStateOf<Conversation?>(null)
         private set
-    var session by mutableStateOf<AcpSession?>(null)
+    // Visible transcript rows observe the exact revision. The header, draft
+    // and controls only need a new snapshot when their inputs change.
+    private var latest by mutableStateOf<AcpSession?>(null)
+    var paneSession by mutableStateOf<AcpSession?>(null)
         private set
+    var session: AcpSession?
+        get() = latest
+        private set(value) {
+            latest = value
+            if (value == null || value.paneChanged) paneSession = value
+        }
     var connected by mutableStateOf(false)
         private set
     var opening by mutableStateOf(false)
@@ -177,12 +186,16 @@ internal class AcpClient(
     private val images = mutableMapOf<String, ImageTransfer>()
     var fileProgress by mutableFloatStateOf(0f)
         private set
-    val ready get() = connected && !opening && !closed && session?.ready == true
+    val ready get() = connected && !opening && !closed && paneSession?.ready == true
     val canSend get() = ready && pending == null && !draft.empty
-    val queuedMessages get() = session?.queuedMessages.orEmpty() + outbox.waiting.map {
-        QueuedMessage(requireNotNull(it.promptId), it.text.take(320), it.files.map { file -> file.name })
+    val queuedMessages: List<QueuedMessage> get() {
+        val remote = paneSession?.queuedMessages.orEmpty()
+        if (outbox.waiting.isEmpty()) return remote
+        return remote + outbox.waiting.map {
+            QueuedMessage(requireNotNull(it.promptId), it.text.take(320), it.files.map { file -> file.name })
+        }
     }
-    val queuePaused get() = outbox.paused || session?.queuePaused == true
+    val queuePaused get() = outbox.paused || paneSession?.queuePaused == true
 
     suspend fun run(program: AcpProgram) {
         var attempt = 0
@@ -368,7 +381,7 @@ internal class AcpClient(
         drafts.save(chat, value, outbox)
     }
 
-    val canSteer get() = session?.canSteer == true && !draft.text.trimStart().startsWith("/")
+    val canSteer get() = paneSession?.canSteer == true && !draft.text.trimStart().startsWith("/")
 
     fun send(forceQueue: Boolean = false) {
         if (!canSend) return
@@ -594,10 +607,12 @@ internal class AcpClient(
                     if (event.string("warning").isNotBlank()) notice = event.string("warning")
                 }
                 session = next
-                val latest = Conversation.from(next.meta, live = true)
-                if (latest != chat) {
-                    target = latest
-                    if (!draft.empty || outbox.waiting.isNotEmpty()) drafts.save(latest, draft, outbox)
+                if (next.paneChanged) {
+                    val summary = Conversation.from(next.meta, live = true)
+                    if (summary != chat) {
+                        target = summary
+                        if (!draft.empty || outbox.waiting.isNotEmpty()) drafts.save(summary, draft, outbox)
+                    }
                 }
                 closed = next.meta.flag("disconnected")
                 if (closed) notice = "The agent disconnected."

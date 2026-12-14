@@ -36,6 +36,38 @@ class AcpClientTest {
         while (!ok()) delay(5)
     }
 
+    @Test fun streamUpdatesRowsWithoutRepublishingThePaneOrDraft() = runBlocking {
+        val fake = Fake()
+        val client = AcpClient(fake, "lab", AcpDrafts())
+        val job = launch { client.run(program) }
+        try {
+            waitUntil { fake.sent.isNotEmpty() }
+            fake.emit(directory)
+            waitUntil { client.connected }
+            client.open(Conversation("live", "sample", "~", live = true))
+            fake.emit("""{"type":"hello","session":{"id":"live","agentId":"sample","revision":1,
+                "status":"working","items":[{"index":0,"id":"a","type":"assistant","text":"a"}]}}""")
+            waitUntil { client.ready }
+            client.edit(AcpDraft("in progress"))
+            val pane = client.paneSession
+            val target = client.target
+            for (i in 1..100) {
+                fake.emit("""{"type":"session.delta","sessionId":"live","delta":{"revision":${i + 1},
+                    "updatedAt":$i,"usage":{"used":$i},"status":"working",
+                    "items":[{"index":0,"id":"a","type":"assistant","textOffset":$i,"text":"x"}]}}""")
+            }
+            waitUntil { client.session?.revision == 101L }
+            assertSame(pane, client.paneSession)
+            assertSame(target, client.target)
+            assertEquals("a" + "x".repeat(100), client.session!!.items.single().string("text"))
+            fake.emit("""{"type":"session.delta","sessionId":"live","delta":{"revision":102,"status":"done"}}""")
+            waitUntil { client.paneSession?.status == "done" }
+            assertSame(client.session, client.paneSession)
+            assertEquals(100L, client.paneSession!!.meta.obj("usage")!!.number("used"))
+            assertEquals("in progress", client.draft.text)
+        } finally { job.cancelAndJoin() }
+    }
+
     @Test fun remoteMirrorsReconnectToTheOwnerWithoutStartingALocalAgent() = runBlocking {
         val fake = Fake()
         val drafts = AcpDrafts()
@@ -355,6 +387,7 @@ class AcpClientTest {
         org.junit.Assume.assumeTrue("Set HERDR_ACP_ROOT to run with Herdr’s test agent", !source.isNullOrBlank())
         val script = File("src/test/acp/bridge-fixture.mjs").absoluteFile
         val realProgram = AcpProgram(File("src/main/assets/acp-client.cjs").readText())
+        val received = java.util.concurrent.atomic.AtomicLong()
         val transport = object : AcpTransport {
             override suspend fun installed(machine: String?) = true
             override suspend fun run(
@@ -372,6 +405,7 @@ class AcpClientTest {
                     while (true) {
                         val count = process.inputStream.read(bytes)
                         if (count < 0) break
+                        received.addAndGet(count.toLong())
                         output.accept(bytes, 0, count)
                     }
                     output.close()
@@ -438,6 +472,18 @@ class AcpClientTest {
             client.permission(permission, permission.rows("options").single { it.string("kind") == "reject_once" })
             waitUntil { client.session?.status == "done" }
             assertEquals("Permission denied by user.", client.session!!.items.last().string("text"))
+            val start = received.get()
+            client.edit(AcpDraft("TOOL-STREAM"))
+            client.send()
+            withTimeout(20_000) {
+                while (client.session?.items?.lastOrNull()?.string("type") != "tool" ||
+                    client.session?.status != "done") delay(10)
+            }
+            val log = (1..300).joinToString("") { "Line $it".padEnd(159, '.') + "\n" }
+            assertEquals(log, client.session!!.items.last().string("output"))
+            val bytes = received.get() - start
+            println("Mobile ACP tool stream received $bytes bytes including packet framing")
+            assertTrue("Unexpected retransmission of tool output: $bytes", bytes < 200_000)
             client.edit(AcpDraft("STREAM"))
             client.send()
             waitUntil { client.session?.items?.lastOrNull()?.string("text")?.length == 40960 }

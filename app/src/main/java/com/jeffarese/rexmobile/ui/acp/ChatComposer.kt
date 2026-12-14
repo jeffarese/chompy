@@ -93,7 +93,7 @@ internal fun Composer(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
-    val chat = client.session
+    val chat = client.paneSession
     val draft = client.draft
     val look = style
     val busy = chat?.busy == true || hasRequest
@@ -342,7 +342,7 @@ private fun MessageQueue(client: AcpClient, messages: List<QueuedMessage>, compa
         Row(Modifier.fillMaxWidth().heightIn(min = 30.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             val label = when {
                 paused -> "Queue paused"
-                client.session?.supportsQueue == true -> "Queued"
+                client.paneSession?.supportsQueue == true -> "Queued"
                 else -> "Queued here"
             }
             Text("$label · ${messages.size}",

@@ -1,0 +1,5 @@
+ACP chats update more smoothly during long replies and busy tool runs. Scroll up to read without losing your place, then tap Latest to catch up.
+
+Tables keep short headers and numbers together. Swipe sideways to read wider tables.
+
+With Herdr ACP 1.9.1, growing tool logs use less data. Older bridges still work.

@@ -266,7 +266,7 @@ function open(msg) {
     ? {agent:remote.agentId, machine:remote.machine, cwd:remote.cwd, resumeAcpId:remote.acpSessionId}
     : {agent:msg.agent, cwd:folder(msg.cwd), resumeAcpId:msg.resumeAcpId || null});
   const pin = params && !params.resumeAcpId && cfg.preferredModels[msg.agent];
-  const query = new URLSearchParams({token: bridge.token, compact: '1'});
+  const query = new URLSearchParams({token: bridge.token, compact: '1', toolOffsets: '1'});
   if (pane) {
     query.set('mirror', pane.machine);
     query.set('pane', pane.pane);
@@ -345,8 +345,9 @@ function open(msg) {
         if (fields?.id && fields.id !== ownerId) return;
         data.sessionId = id;
         if (fields) Object.assign(fields, {id, machine:pane.machine, mirrored:true, ownerSessionId:ownerId});
-        if (data.summary) Object.assign(data.summary, {id, machine:pane.machine, mirrored:true});
       }
+      // The phone derives its own summary from the ordered session fields.
+      delete data.summary;
       if (fields) renderFields(fields);
       relay(data);
       if (data.type === 'hello' && initial.length) applyNext();

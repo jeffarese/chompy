@@ -55,7 +55,7 @@ internal fun duration(ms: Long): String = when {
 internal fun Transcript(client: AcpClient, session: AcpSession, agent: String) {
     val viewer = remember(client, session.id) { MediaViewer(client) }
     val fold = style.enabled("foldWork")
-    val rows = remember(session.items.size, fold) { groupChat(session.items, fold) }
+    val rows = remember(session.snapshotKey, session.items.size, fold) { groupChat(session.items, fold) }
     val list = rememberLazyListState(initialFirstVisibleItemIndex = rows.size)
     val follow = style.enabled("autoScroll")
     var atEnd by remember { mutableStateOf(true) }
@@ -68,8 +68,14 @@ internal fun Transcript(client: AcpClient, session: AcpSession, agent: String) {
             if (moving || !forward) atEnd = !forward
         }
     }
-    LaunchedEffect(session.revision, rows.size, follow) {
-        if (follow && atEnd && !list.isScrollInProgress) list.scrollToItem(rows.size)
+    // A changed revision need not change layout. Only follow when a new
+    // line, image or row actually pushes the bottom out of the viewport.
+    LaunchedEffect(list, follow) {
+        if (follow) snapshotFlow {
+            if (atEnd && !list.isScrollInProgress && list.canScrollForward) list.layoutInfo.totalItemsCount else 0
+        }.collect { count ->
+            if (count > 0 && atEnd && !list.isScrollInProgress) list.scrollToItem(count - 1)
+        }
     }
     LaunchedEffect(session.status, client.ready, list.canScrollForward) {
         if (client.ready && !list.canScrollForward && session.status == "done") client.seen()
@@ -83,22 +89,24 @@ internal fun Transcript(client: AcpClient, session: AcpSession, agent: String) {
             itemsIndexed(rows, key = { _, row -> row.start }, contentType = { _, row ->
                 if (row.work) "work" else session.items[row.start].string("type")
             }) { _, row ->
-                val item = session.items[row.start]
                 Row(Modifier.fillMaxWidth()) {
                     if (timeline) Box(Modifier.padding(end = 11.dp, top = 12.dp).size(7.dp)
                         .background(if (row.work) Rex.textDim else style.accent, CircleShape))
                     Box(Modifier.weight(1f)) {
                         if (row.work) {
-                            WorkGroup(session.items.subList(row.start, row.end))
-                        } else when (item.string("type")) {
-                            "user" -> UserMessage(item)
-                            "assistant" -> AgentMessage(item, agent, session.meta.string("agentId")) { text ->
-                                val quote = text.trim().lines().joinToString("\n") { "> $it" }
-                                client.edit(client.draft.copy(text = "$quote\n\n${client.draft.text}"))
+                            WorkGroup(client, row)
+                        } else {
+                            val item = currentItem(client, row.start) ?: return@Box
+                            when (item.string("type")) {
+                                "user" -> UserMessage(item)
+                                "assistant" -> AgentMessage(item, agent, session.meta.string("agentId")) { text ->
+                                    val quote = text.trim().lines().joinToString("\n") { "> $it" }
+                                    client.edit(client.draft.copy(text = "$quote\n\n${client.draft.text}"))
+                                }
+                                "tool", "thought" -> WorkStep(item)
+                                "answer" -> AnswerHistory(item)
+                                else -> Notice(item)
                             }
-                            "tool", "thought" -> WorkStep(item)
-                            "answer" -> AnswerHistory(item)
-                            else -> Notice(item)
                         }
                     }
                 }
@@ -175,19 +183,46 @@ private fun AgentMessage(item: JsonObject, label: String, agentId: String, onQuo
     }
 }
 
+// Only composed rows subscribe. Older messages keep the same JsonObject
+// across patches, so typing and streaming do not rebuild their Markdown.
 @Composable
-private fun WorkGroup(steps: List<JsonObject>) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    var more by rememberSaveable { mutableStateOf(false) }
-    val running = steps.any { it.string("status") in listOf("running", "pending") ||
-        it.string("type") == "thought" && it.number("endedAt") == null }
-    val issue = steps.any { it.string("status") == "error" }
+private fun currentItem(client: AcpClient, index: Int): JsonObject? =
+    remember(client, index) {
+        derivedStateOf(referentialEqualityPolicy()) { client.session?.items?.getOrNull(index) }
+    }.value
+
+internal data class WorkSummary(val title: String, val issue: Boolean)
+
+internal fun workSummary(items: List<JsonObject>, row: ChatRowGroup): WorkSummary {
+    var running = false
+    var issue = false
+    var approval = false
+    for (index in row.start until row.end) {
+        val item = items.getOrNull(index) ?: break
+        when (item.string("status")) {
+            "running", "pending" -> running = true
+            "error" -> issue = true
+            "ask" -> approval = true
+        }
+        if (item.string("type") == "thought" && item.number("endedAt") == null) running = true
+    }
     val title = when {
-        steps.any { it.string("status") == "ask" } -> "Waiting for approval"
+        approval -> "Waiting for approval"
         running -> "Working"
         issue -> "Work with errors"
         else -> "Worked"
     }
+    return WorkSummary(title, issue)
+}
+
+@Composable
+private fun WorkGroup(client: AcpClient, row: ChatRowGroup) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var more by rememberSaveable { mutableStateOf(false) }
+    val count = row.end - row.start
+    val (title, issue) = remember(client, row) {
+        derivedStateOf(structuralEqualityPolicy()) { workSummary(client.session?.items.orEmpty(), row) }
+    }.value
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button) { expanded = !expanded }
@@ -198,14 +233,17 @@ private fun WorkGroup(steps: List<JsonObject>) {
                 if (expanded) "Collapse work" else "Show work", tint = Rex.textDim, modifier = Modifier.size(17.dp))
             Text(title, fontSize = 13.sp, color = if (issue) Rex.palette.readable(Rex.error) else Rex.textDim,
                 fontWeight = FontWeight.Medium)
-            Text("·  ${steps.size} ${if (steps.size == 1) "step" else "steps"}", fontSize = 13.sp, color = Rex.textDim)
+            Text("·  $count ${if (count == 1) "step" else "steps"}", fontSize = 13.sp, color = Rex.textDim)
         }
         if (expanded) {
             Column(Modifier.fillMaxWidth().padding(start = 9.dp)) {
-                if (steps.size > 12 && !more) TextButton(onClick = { more = true }) {
-                    Text("Show ${steps.size - 12} earlier steps", color = style.accent)
+                if (count > 12 && !more) TextButton(onClick = { more = true }) {
+                    Text("Show ${count - 12} earlier steps", color = style.accent)
                 }
-                for (item in if (more) steps else steps.takeLast(12)) key(item.string("id")) { WorkStep(item) }
+                val start = if (more) row.start else maxOf(row.start, row.end - 12)
+                for (index in start until row.end) key(index) {
+                    currentItem(client, index)?.let { WorkStep(it) }
+                }
             }
         }
     }

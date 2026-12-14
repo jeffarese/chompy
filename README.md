@@ -107,6 +107,7 @@ Turn on **ACP for agents** in the **+** launcher to start chats from a folder. S
 - With Herdr ACP 1.9 and a compatible Codex adapter, the arrow and Ctrl/⌘+Enter send a follow-up to the current turn. **Sent to current turn** appears after acceptance. Use **Queue** for a separate turn. If the adapter cannot take live input, follow-ups wait in the queue.
 - While an agent works, tap **Queue** beside Stop to queue up to 20 follow-ups. Review waiting messages and attachment names above the draft. Tap × to remove an item. Queued messages run in order after the turn and any approvals or questions finish. After a stop or error, tap **Resume**.
 - Herdr ACP 1.8 or later shares the queue across viewers. On older versions, **Queued here** means the phone holds the messages in memory and needs the chat open for delivery.
+- Streaming replies update in place. Scroll up to read earlier messages, then tap **Latest** to catch up. Wide tables scroll sideways. With Herdr ACP 1.9.1, the phone can receive just the new part of a growing tool log.
 - Tap a collapsed work summary to inspect tools and file changes. Answer questions and review approvals above the composer. Tap a linked image to preview it. Herdr ACP 1.8.1 also supports screenshots in the Mac’s temporary folder.
 
 Run the optional mock bridge test with Node 24 on the path and `HERDR_ACP_ROOT` pointing to a Herdr ACP checkout. Run `./gradlew :app:testDebugUnitTest --tests '*AcpClientTest.realBridgeOverStdio'` and `node --test app/src/test/acp/*.test.mjs` from the repository root.

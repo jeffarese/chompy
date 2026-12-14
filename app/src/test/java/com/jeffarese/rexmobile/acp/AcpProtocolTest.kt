@@ -46,6 +46,34 @@ class AcpProtocolTest {
         assertEquals(3, next.items.size)
     }
 
+    @Test fun compactToolLogsPreserveUnicodeAndFullReplacementsAndRejectGaps() {
+        val first = AcpSession.snapshot(json("""{"id":"s","revision":1,"status":"working",
+            "items":[{"index":0,"id":"t","type":"tool","output":"🌍"}]}"""), "s")
+        fun patch(row: String) = first.patch(json("""{"sessionId":"s","delta":{"revision":2,
+            "items":[{"index":0,"id":"t","type":"tool",$row}]}}"""))
+        val next = patch(""""outputOffset":2,"output":" next"""")
+        assertEquals("🌍 next", next.items.single().string("output"))
+        assertFalse("outputOffset" in next.items.single())
+        assertEquals("🌍", first.items.single().string("output"))
+        assertEquals("reset", patch(""""output":"reset"""").items.single().string("output"))
+        assertThrows(IllegalArgumentException::class.java) { patch(""""outputOffset":1,"output":"oops"""") }
+        assertThrows(IllegalArgumentException::class.java) { patch(""""outputOffset":2""") }
+        assertThrows(IllegalArgumentException::class.java) { patch(""""outputOffset":2,"textOffset":0,"output":"""""") }
+    }
+
+    @Test fun sparseUpdatesCrossPageBoundariesAndLeavePriorSnapshotsIntact() {
+        fun row(i: Int, text: String) = """{"index":$i,"id":"r$i","type":"assistant","text":"$text"}"""
+        val rows = (0 until 1024).joinToString(",") { row(it, "old") }
+        val original = AcpSession.snapshot(json("""{"id":"s","revision":1,"items":[$rows]}"""), "s")
+        val edits = listOf(1025, 64, 1024, 63, 1023, 0).joinToString(",") { row(it, "new") }
+        val next = original.patch(json("""{"sessionId":"s","delta":{"revision":2,"items":[$edits]}}"""))
+        assertEquals(1026, next.items.size)
+        assertTrue(next.items.indices.filter { next.items[it].string("text") == "new" } == listOf(0, 63, 64, 1023, 1024, 1025))
+        assertTrue(original.items.all { it.string("text") == "old" })
+        assertSame(original.items[511], next.items[511])
+        assertTrue(next.paneChanged)
+    }
+
     @Test fun staleOrIncompleteEventsRequireNewSnapshot() {
         val valid = """{"sessionId":"s","delta":{"revision":5,"items":[{"index":1,"id":"b","type":"assistant","textOffset":2,"text":"x"}]}}"""
         for (event in listOf(
