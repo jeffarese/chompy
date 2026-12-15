@@ -1297,6 +1297,11 @@ public final class TerminalView extends View {
         }
     }
 
+    /** Draws the next frame of an image a program animates, when it is due. */
+    private final Runnable mNextImageFrame = this::invalidate;
+    /** The shortest wait for an animated image's next frame: a frame of a 60 Hz screen. */
+    private static final long MIN_IMAGE_FRAME_MS = 16;
+
     @Override
     protected void onDraw(Canvas canvas) {
         if (mEmulator == null) {
@@ -1315,6 +1320,11 @@ public final class TerminalView extends View {
             }
 
             mRenderer.render(mEmulator, canvas, mScroll.getTopRow(), drawnOffsetPixels(), sel[0], sel[1], sel[2], sel[3]);
+            final long imageFrameAt = mRenderer.nextImageFrameAt();
+            if (imageFrameAt >= 0) {
+                removeCallbacks(mNextImageFrame);
+                postDelayed(mNextImageFrame, Math.max(MIN_IMAGE_FRAME_MS, imageFrameAt - SystemClock.uptimeMillis()));
+            }
 
             // render the text selection handles
             renderTextSelection();

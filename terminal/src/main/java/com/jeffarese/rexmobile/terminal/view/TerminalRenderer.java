@@ -61,6 +61,9 @@ public final class TerminalRenderer {
      */
     private final RowCache mRowCache = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? new RowCache() : null;
 
+    /** The pictures programs show with the Kitty graphics protocol, drawn under or over the rows. */
+    final TerminalImages mImages = new TerminalImages();
+
     public TerminalRenderer(int textSize, Typeface typeface) {
         mTextSize = textSize;
         mTypeface = typeface;
@@ -107,6 +110,7 @@ public final class TerminalRenderer {
         final TerminalBuffer screen = mEmulator.getScreen();
         final int[] palette = mEmulator.mColors.mCurrentColors;
         final int cursorShape = mEmulator.getCursorStyle();
+        final int images = mImages.read(mEmulator, topRow, endRow);
 
         if (reverseVideo)
             canvas.drawColor(palette[TextStyle.COLOR_INDEX_FOREGROUND], PorterDuff.Mode.SRC);
@@ -120,6 +124,9 @@ public final class TerminalRenderer {
             canvas.save();
             canvas.translate(0, -offsetPx);
         }
+
+        // Cells draw only backgrounds that aren't the default, so an image under the text shows between them.
+        if (images > 0) mImages.draw(canvas, mEmulator, this, topRow, endRow, false);
 
         float heightOffset = mFontLineSpacingAndAscent;
         for (int row = topRow; row < endRow; row++) {
@@ -141,8 +148,15 @@ public final class TerminalRenderer {
             }
         }
 
+        if (images > 0) mImages.draw(canvas, mEmulator, this, topRow, endRow, true);
+
         if (translated) canvas.restore();
         if (cached) mRowCache.endFrame();
+    }
+
+    /** When an image a program animates next changes frame, in {@code SystemClock.uptimeMillis()}, or -1 if none does. */
+    public long nextImageFrameAt() {
+        return mImages.nextFrameAt();
     }
 
     private void drawRow(TerminalEmulator mEmulator, Canvas canvas, TerminalRow lineObject, float heightOffset,
@@ -378,6 +392,7 @@ public final class TerminalRenderer {
      */
     public void dropRows() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) mRowCache.dropAll();
+        mImages.dropBitmaps();
     }
 
     /**

@@ -2,7 +2,9 @@
 //
 // The terminal state lives in libghostty-vt; Java reads it a range of rows at a time and keeps
 // Termux's renderer and selection code on top. Rows are numbered as Termux numbers them: 0 to
-// rows - 1 is the active screen and negative rows are scrollback, -1 being the newest.
+// rows - 1 is the active screen and negative rows are scrollback, -1 being the newest. Images that
+// programs show with the Kitty graphics protocol are listed for the rows Java draws, and their
+// pixels read once for each version of an image.
 //
 // Every call happens on the thread that owns the terminal (the main thread in the app).
 
@@ -70,7 +72,141 @@ typedef struct {
     // Made on the first key pressed.
     GhosttyKeyEncoder keys;
     GhosttyKeyEvent key;
+    // A cell's size in pixels, as the server's terminal has it: images are sized in these pixels, and
+    // the view scales them to its own cells. Kept through resizes, which only say rows and columns.
+    uint32_t cell_width, cell_height;
+    // What readImages fills: the images on the screen come from the render state, and those that
+    // scrolled into history whole from the image storage, found by the history rows they start on.
+    GhosttyRenderStateImageIterator images;
+    GhosttyKittyGraphicsPlacementIterator placements;
+    GhosttyGridRef* history_refs;
+    size_t history_refs_cap;
+    jlong* image_values;
+    size_t image_values_cap;  // in images
+    // Output is copied here to be written, rather than written from the Java array in place, as a
+    // PNG in it calls back into Java to be decoded.
+    uint8_t* input;
+    size_t input_cap;
+    // The image storage's generation when readImages last brought the render state up to date: pixels
+    // a snapshot restores after the screen change it, though nothing was written.
+    uint64_t images_seen;
 } Term;
+
+// --- Kitty graphics ---------------------------------------------------------------------------
+//
+// Programs such as Codex show pictures with the Kitty graphics protocol. libghostty-vt keeps them,
+// and where each is placed, in each screen's image storage, which the server's snapshot carries too.
+
+// The decoded pixels each screen keeps at most. Ghostty keeps 320 MB on the desktop; a phone keeps
+// less, and past it the oldest images go first, as they do there.
+#define IMAGE_STORAGE_LIMIT ((uint64_t)32 * 1024 * 1024)
+
+// A cell's size for a terminal whose server didn't give one: an image a program sized in pixels then
+// covers about the cells it would in a desktop terminal's default font.
+enum { DEFAULT_CELL_WIDTH = 10, DEFAULT_CELL_HEIGHT = 20 };
+
+// A PNG image is decoded by Android's own decoder, in Ghostty.decodePng, while output is written:
+// the thread writing it and the class to call, for the decoder libghostty-vt calls back.
+static _Thread_local JNIEnv* png_env;
+static _Thread_local jclass png_class;
+static jmethodID png_method;
+
+static bool decode_png(void* userdata, const GhosttyAllocator* allocator, const uint8_t* data, size_t len,
+                       GhosttySysImage* out) {
+    (void)userdata;
+    JNIEnv* env = png_env;
+    if (!env || !png_class || !png_method || len == 0 || len > INT32_MAX) return false;
+    jbyteArray png = (*env)->NewByteArray(env, (jsize)len);
+    if (!png) {
+        (*env)->ExceptionClear(env);
+        return false;
+    }
+    (*env)->SetByteArrayRegion(env, png, 0, (jsize)len, (const jbyte*)data);
+    jintArray decoded = (jintArray)(*env)->CallStaticObjectMethod(env, png_class, png_method, png);
+    (*env)->DeleteLocalRef(env, png);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return false;
+    }
+    if (!decoded) return false;
+    // The width, the height, then each pixel as ARGB.
+    bool ok = false;
+    jsize n = (*env)->GetArrayLength(env, decoded);
+    jint size[2] = {0, 0};
+    if (n >= 2) (*env)->GetIntArrayRegion(env, decoded, 0, 2, size);
+    uint64_t width = size[0] > 0 ? (uint64_t)size[0] : 0, height = size[1] > 0 ? (uint64_t)size[1] : 0;
+    if (width && height && (uint64_t)n == 2 + width * height) {
+        size_t count = (size_t)(width * height);
+        uint8_t* pixels = ghostty_alloc(allocator, count * 4);
+        jint* argb = pixels ? (*env)->GetPrimitiveArrayCritical(env, decoded, NULL) : NULL;
+        if (argb) {
+            for (size_t i = 0; i < count; i++) {
+                uint32_t p = (uint32_t)argb[2 + i];
+                pixels[4 * i] = (uint8_t)(p >> 16);
+                pixels[4 * i + 1] = (uint8_t)(p >> 8);
+                pixels[4 * i + 2] = (uint8_t)p;
+                pixels[4 * i + 3] = (uint8_t)(p >> 24);
+            }
+            (*env)->ReleasePrimitiveArrayCritical(env, decoded, argb, JNI_ABORT);
+            out->width = (uint32_t)width;
+            out->height = (uint32_t)height;
+            out->data = pixels;
+            out->data_len = count * 4;
+            ok = true;
+        } else if (pixels) {
+            ghostty_free(allocator, pixels, count * 4);
+        }
+    }
+    (*env)->DeleteLocalRef(env, decoded);
+    return ok;
+}
+
+static void install_png_decoder(JNIEnv* env, jclass c) {
+    if (png_method) return;
+    png_method = (*env)->GetStaticMethodID(env, c, "decodePng", "([B)[I");
+    if (!png_method) {
+        (*env)->ExceptionClear(env);
+        return;
+    }
+    ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG, (const void*)decode_png);
+}
+
+// Keep the images programs send, and learn the size of a cell in pixels from the terminal, as the
+// server's snapshot restores it, or give it one.
+static void enable_images(Term* term) {
+    GhosttyTerminal t = term->terminal;
+    uint64_t limit = IMAGE_STORAGE_LIMIT;
+    ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &limit);
+    // Only images sent in the output itself: a file or shared memory a program names would be looked
+    // for on the phone, not on the machine it runs on.
+    bool off = false;
+    ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE, &off);
+    ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE, NULL);
+    ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM, &off);
+    uint16_t cols = 0, rows = 0;
+    uint32_t width = 0, height = 0;
+    ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_COLS, &cols);
+    ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_ROWS, &rows);
+    ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_WIDTH_PX, &width);
+    ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_HEIGHT_PX, &height);
+    if (cols && rows) {
+        term->cell_width = width / cols;
+        term->cell_height = height / rows;
+    }
+    if (!term->cell_width || !term->cell_height) {
+        term->cell_width = DEFAULT_CELL_WIDTH;
+        term->cell_height = DEFAULT_CELL_HEIGHT;
+        if (cols && rows) {
+            // Resizing ends a synchronized update, which a restored terminal may be in the middle of.
+            GhosttyTerminalModeConfig sync = {.mode = GHOSTTY_MODE_SYNC_OUTPUT, .value = false};
+            ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MODE, &sync);
+            ghostty_terminal_resize(t, cols, rows, term->cell_width, term->cell_height);
+            if (sync.value) ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_MODE, &sync);
+        }
+    }
+    if (ghostty_render_state_image_iterator_new(NULL, &term->images) != GHOSTTY_SUCCESS) term->images = NULL;
+    if (ghostty_kitty_graphics_placement_iterator_new(NULL, &term->placements) != GHOSTTY_SUCCESS) term->placements = NULL;
+}
 
 static void on_bell(GhosttyTerminal t, void* userdata) {
     (void)t;
@@ -112,6 +248,7 @@ static Term* wrap(GhosttyTerminal t, jint scrollback) {
     ghostty_terminal_set(t, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, (const void*)on_title);
     // No WRITE_PTY: the server's own terminal has answered every query in the output already.
     set_scrollback(t, (size_t)scrollback);
+    enable_images(term);
     if (ghostty_render_state_new(NULL, &term->render) != GHOSTTY_SUCCESS) term->render = NULL;
     if (ghostty_render_state_row_iterator_new(NULL, &term->render_rows) != GHOSTTY_SUCCESS) term->render_rows = NULL;
     if (ghostty_render_state_row_cells_new(NULL, &term->render_cells) != GHOSTTY_SUCCESS) term->render_cells = NULL;
@@ -142,6 +279,11 @@ JNIEXPORT void JNICALL JNI(free)(JNIEnv* env, jclass c, jlong h) {
     if (term->render_cells) ghostty_render_state_row_cells_free(term->render_cells);
     if (term->render_rows) ghostty_render_state_row_iterator_free(term->render_rows);
     if (term->render) ghostty_render_state_free(term->render);
+    if (term->images) ghostty_render_state_image_iterator_free(term->images);
+    if (term->placements) ghostty_kitty_graphics_placement_iterator_free(term->placements);
+    free(term->history_refs);
+    free(term->image_values);
+    free(term->input);
     free(term->read.text.chars);
     free(term->read.starts);
     free(term->read.styles);
@@ -231,10 +373,22 @@ JNIEXPORT void JNICALL JNI(write)(JNIEnv* env, jclass c, jlong h, jbyteArray dat
     ghostty_terminal_get(term->terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &y);
     if (y < term->recheck_top) term->recheck_top = y;
     if (y > term->recheck_bottom) term->recheck_bottom = y;
-    jbyte* bytes = (*env)->GetPrimitiveArrayCritical(env, data, NULL);
-    if (!bytes) return;
-    ghostty_terminal_vt_write(term->terminal, (const uint8_t*)bytes + offset, (size_t)length);
-    (*env)->ReleasePrimitiveArrayCritical(env, data, bytes, JNI_ABORT);
+    if (length > 0) {
+        if ((size_t)length > term->input_cap) {
+            uint8_t* grown = realloc(term->input, (size_t)length);
+            if (!grown) return;
+            term->input = grown;
+            term->input_cap = (size_t)length;
+        }
+        (*env)->GetByteArrayRegion(env, data, offset, length, (jbyte*)term->input);
+        if ((*env)->ExceptionCheck(env)) return;
+        install_png_decoder(env, c);
+        png_env = env;
+        png_class = c;
+        ghostty_terminal_vt_write(term->terminal, term->input, (size_t)length);
+        png_env = NULL;
+        png_class = NULL;
+    }
     term->changed = 1;
 }
 
@@ -266,7 +420,7 @@ JNIEXPORT jint JNICALL JNI(takeScrolled)(JNIEnv* env, jclass c, jlong h) {
 JNIEXPORT void JNICALL JNI(resize)(JNIEnv* env, jclass c, jlong h, jint columns, jint rows) {
     if (!h) return;
     Term* term = TERM(h);
-    ghostty_terminal_resize(term->terminal, (uint16_t)columns, (uint16_t)rows, 0, 0);
+    ghostty_terminal_resize(term->terminal, (uint16_t)columns, (uint16_t)rows, term->cell_width, term->cell_height);
     term->changed = 1;
     anchor_at_top(term);
 }
@@ -308,6 +462,8 @@ enum {
     KEY_SCROLLBACK_ROWS,
     KEY_KITTY_KEYBOARD_FLAGS,
     KEY_RESIDENT_BYTES,
+    KEY_CELL_WIDTH,
+    KEY_CELL_HEIGHT,
 };
 
 JNIEXPORT jlong JNICALL JNI(getLong)(JNIEnv* env, jclass c, jlong h, jint key) {
@@ -376,6 +532,10 @@ JNIEXPORT jlong JNICALL JNI(getLong)(JNIEnv* env, jclass c, jlong h, jint key) {
             if (ghostty_terminal_get(t, GHOSTTY_TERMINAL_DATA_MEMORY_USAGE, &m) != GHOSTTY_SUCCESS) return -1;
             return (jlong)(m.primary_resident_bytes + m.alternate_resident_bytes);
         }
+        case KEY_CELL_WIDTH:
+            return term->cell_width;
+        case KEY_CELL_HEIGHT:
+            return term->cell_height;
     }
     return 0;
 }
@@ -540,6 +700,9 @@ static int reserve(Rows* out, size_t count, size_t cols) {
 // The longest grapheme cluster read whole; a longer one shows its first code point.
 enum { MAX_GRAPHEME = 32 };
 
+// The character a program prints where a Kitty image it placed with placeholders goes.
+enum { KITTY_PLACEHOLDER = 0x10EEEE };
+
 static GhosttyCellContentTag content_tag(GhosttyCell cell) {
     GhosttyCellContentTag tag = GHOSTTY_CELL_CONTENT_CODEPOINT;
     ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CONTENT_TAG, &tag);
@@ -567,7 +730,8 @@ static int put_cell(Chars* out, GhosttyCell cell, GhosttyCellContentTag tag, con
     if (wide == GHOSTTY_CELL_WIDE_SPACER_TAIL) return 1;
     uint32_t cp = 0;
     ghostty_cell_get(cell, GHOSTTY_CELL_DATA_CODEPOINT, &cp);
-    if (cp == 0 || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) return put(out, ' ');
+    // A cell holding a Kitty image's placeholder shows that image, drawn under it, and no text.
+    if (cp == 0 || cp == KITTY_PLACEHOLDER || wide == GHOSTTY_CELL_WIDE_SPACER_HEAD) return put(out, ' ');
     if (tag != GHOSTTY_CELL_CONTENT_CODEPOINT_GRAPHEME || n == 0) return put(out, cp);
     for (size_t i = 0; i < n; i++) {
         if (!put(out, grapheme[i])) return 0;
@@ -766,6 +930,270 @@ JNIEXPORT jint JNICALL JNI(readScreen)(
     return (jint)count;
 }
 
+// --- Images ------------------------------------------------------------------------------------
+
+// What readImages gives for each image, in this order, as numbered in TerminalEmulator.java.
+enum {
+    IMAGE_ID = 0,
+    IMAGE_GENERATION,
+    IMAGE_LAYER,
+    IMAGE_Z,
+    IMAGE_COLUMN,
+    IMAGE_ROW,
+    IMAGE_COLUMNS,
+    IMAGE_ROWS,
+    IMAGE_OFFSET_X,
+    IMAGE_OFFSET_Y,
+    IMAGE_WIDTH,
+    IMAGE_HEIGHT,
+    IMAGE_SOURCE_X,
+    IMAGE_SOURCE_Y,
+    IMAGE_SOURCE_WIDTH,
+    IMAGE_SOURCE_HEIGHT,
+    IMAGE_FIELDS,
+};
+
+// The active screen's image storage and its generation, or null while no program has sent it an image.
+static GhosttyKittyGraphics image_storage_at(Term* term, uint64_t* generation) {
+    GhosttyKittyGraphics graphics = NULL;
+    *generation = 0;
+    if (ghostty_terminal_get(term->terminal, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) != GHOSTTY_SUCCESS || !graphics) return NULL;
+    if (ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, generation) != GHOSTTY_SUCCESS || !*generation) return NULL;
+    return graphics;
+}
+
+static GhosttyKittyGraphics image_storage(Term* term) {
+    uint64_t generation;
+    return image_storage_at(term, &generation);
+}
+
+// Image n's values in image_values. Returns how many images there are then.
+static jint add_image(Term* term, jint n, const jlong values[IMAGE_FIELDS]) {
+    if ((size_t)n >= term->image_values_cap) {
+        size_t cap = term->image_values_cap ? term->image_values_cap * 2 : 16;
+        jlong* grown = realloc(term->image_values, sizeof(jlong) * IMAGE_FIELDS * cap);
+        if (!grown) return n;
+        term->image_values = grown;
+        term->image_values_cap = cap;
+    }
+    memcpy(term->image_values + (size_t)n * IMAGE_FIELDS, values, sizeof(jlong) * IMAGE_FIELDS);
+    return n + 1;
+}
+
+static int same_row(const GhosttyGridRef* a, const GhosttyGridRef* b) {
+    return a->node && a->node == b->node && a->y == b->y;
+}
+
+// References to the history rows up from bottom, which an image's place is given as: history_refs[i]
+// is row bottom - 1 - i. There are have of them, and this makes it need, if it can.
+static size_t history_rows(Term* term, long bottom, long history, size_t have, size_t need) {
+    if (need > term->history_refs_cap) {
+        GhosttyGridRef* grown = realloc(term->history_refs, sizeof(GhosttyGridRef) * need);
+        if (!grown) return have;
+        term->history_refs = grown;
+        term->history_refs_cap = need;
+    }
+    for (size_t i = have; i < need; i++) {
+        GhosttyGridRef ref = GHOSTTY_INIT_SIZED(GhosttyGridRef);
+        GhosttyPoint pt = {.tag = GHOSTTY_POINT_TAG_SCREEN, .value = {.coordinate = {.x = 0, .y = (uint32_t)(history + bottom - 1 - (long)i)}}};
+        if (ghostty_terminal_grid_ref(term->terminal, pt, &ref) != GHOSTTY_SUCCESS) ref.node = NULL;
+        term->history_refs[i] = ref;
+    }
+    return need;
+}
+
+// The images programs placed over rows [first, first + count) with the Kitty graphics protocol, with
+// IMAGE_FIELDS values for each in out: where each goes, in cells and then pixels within its first
+// cell, how big it is drawn, in pixels, and which part of the image is drawn there, in the image's
+// own pixels. A row is the row of its top-left cell, which may be above first, and the column may be
+// left of the screen, as an image is given whole. Returns how many images there are, or minus that if
+// out hasn't room for them, which copies nothing.
+JNIEXPORT jint JNICALL JNI(readImages)(JNIEnv* env, jclass c, jlong h, jint first, jint count, jlongArray out) {
+    if (!h || count <= 0) return 0;
+    Term* term = TERM(h);
+    GhosttyTerminal t = term->terminal;
+    uint64_t seen = 0;
+    if (!image_storage_at(term, &seen)) return 0;
+    if (seen != term->images_seen) {
+        term->images_seen = seen;
+        term->changed = 1;
+    }
+    const int render = update_render(term);
+    // Again, as bringing the render state up to date may have moved the viewport, which the storage's
+    // handle doesn't outlive.
+    GhosttyKittyGraphics graphics = image_storage(term);
+    if (!graphics) return 0;
+    const long last = (long)first + count;
+    jint n = 0;
+
+    // On the screen, every image wherever it was placed: at a cell, with placeholder characters, or
+    // next to another image. The render state works out where each goes, as for Ghostty's renderers.
+    // It leaves out images whose pixels are still on their way.
+    GhosttyRenderStateImageIterator images = term->images;
+    if (render && images &&
+        ghostty_render_state_get(term->render, GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR, &images) == GHOSTTY_SUCCESS) {
+        while (ghostty_render_state_image_iterator_next(images)) {
+            GhosttyImageProtocol protocol = GHOSTTY_IMAGE_PROTOCOL_KITTY;
+            GhosttyRenderStateImageLayer layer = GHOSTTY_RENDER_STATE_IMAGE_LAYER_ABOVE_TEXT;
+            uint32_t id = 0, cols = 0, rows = 0, x = 0, y = 0, width = 0, height = 0, sx = 0, sy = 0, sw = 0, sh = 0;
+            int32_t z = 0, col = 0, row = 0;
+            uint64_t generation = 0;
+            const GhosttyRenderStateImageData keys[] = {
+                GHOSTTY_RENDER_STATE_IMAGE_DATA_PROTOCOL, GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_ID,
+                GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_GENERATION, GHOSTTY_RENDER_STATE_IMAGE_DATA_LAYER,
+                GHOSTTY_RENDER_STATE_IMAGE_DATA_Z, GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_COL,
+                GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_ROW, GHOSTTY_RENDER_STATE_IMAGE_DATA_GRID_COLS,
+                GHOSTTY_RENDER_STATE_IMAGE_DATA_GRID_ROWS, GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_X,
+                GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_Y, GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_WIDTH,
+                GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_HEIGHT, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_X,
+                GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_Y, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_WIDTH,
+                GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_HEIGHT,
+            };
+            void* values[] = {&protocol, &id, &generation, &layer, &z, &col, &row, &cols, &rows, &x, &y,
+                              &width, &height, &sx, &sy, &sw, &sh};
+            if (ghostty_render_state_image_get_multi(images, sizeof keys / sizeof keys[0], keys, values, NULL) != GHOSTTY_SUCCESS) continue;
+            if (protocol != GHOSTTY_IMAGE_PROTOCOL_KITTY) continue;
+            if ((long)row + (long)rows <= first || (long)row >= last) continue;
+            const jlong v[IMAGE_FIELDS] = {id, (jlong)generation, layer, z, col, row, cols, rows, x, y, width, height, sx, sy, sw, sh};
+            n = add_image(term, n, v);
+        }
+    }
+
+    // In history, which the render state doesn't see: images placed at a cell that scrolled off the
+    // screen whole (one still partly on it is in the list above, whole), found by the row they start
+    // on, which may be above first. One placed with placeholders, or next to another image, shows only
+    // on the screen.
+    const long history = (long)scrollback_rows(t);
+    const long top = first > -history ? (long)first : -history;
+    const long bottom = last < 0 ? last : 0;
+    GhosttyKittyGraphicsPlacementIterator placements = term->placements;
+    if (top < bottom && placements &&
+        ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR, &placements) == GHOSTTY_SUCCESS) {
+        size_t refs = 0;
+        while (ghostty_kitty_graphics_placement_next(placements)) {
+            uint32_t id = 0, x = 0, y = 0;
+            int32_t z = 0;
+            bool is_virtual = false;
+            const GhosttyKittyGraphicsPlacementData keys[] = {
+                GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IS_VIRTUAL,
+                GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_X_OFFSET, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Y_OFFSET,
+                GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z,
+            };
+            void* values[] = {&id, &is_virtual, &x, &y, &z};
+            if (ghostty_kitty_graphics_placement_get_multi(placements, sizeof keys / sizeof keys[0], keys, values, NULL) != GHOSTTY_SUCCESS ||
+                is_virtual) continue;
+            GhosttyKittyGraphicsImage image = ghostty_kitty_graphics_image(graphics, id);
+            if (!image) continue;
+            GhosttyKittyGraphicsPlacementRenderInfo info = GHOSTTY_INIT_SIZED(GhosttyKittyGraphicsPlacementRenderInfo);
+            if (ghostty_kitty_graphics_placement_render_info(placements, image, t, &info) != GHOSTTY_SUCCESS ||
+                info.viewport_visible || !info.grid_rows) continue;
+            GhosttySelection rect = GHOSTTY_INIT_SIZED(GhosttySelection);
+            if (ghostty_kitty_graphics_placement_rect(placements, image, t, &rect) != GHOSTTY_SUCCESS) continue;
+            // It starts on one of the rows from the one that leaves just its last row on first.
+            long from = (long)first - ((long)info.grid_rows - 1);
+            if (from < -history) from = -history;
+            refs = history_rows(term, bottom, history, refs, (size_t)(bottom - from));
+            long row = LONG_MIN;
+            for (size_t i = 0; i < refs && (long)i < bottom - from; i++) {
+                if (same_row(&term->history_refs[i], &rect.start)) {
+                    row = bottom - 1 - (long)i;
+                    break;
+                }
+            }
+            if (row == LONG_MIN) continue;
+            uint64_t generation = 0;
+            ghostty_kitty_graphics_image_get(image, GHOSTTY_KITTY_IMAGE_DATA_GENERATION, &generation);
+            // The layer Kitty's protocol gives a z-index, and an offset within its cell, as the render state has them.
+            GhosttyRenderStateImageLayer layer = z < INT32_MIN / 2 ? GHOSTTY_RENDER_STATE_IMAGE_LAYER_BELOW_BACKGROUND
+                : z < 0 ? GHOSTTY_RENDER_STATE_IMAGE_LAYER_BELOW_TEXT : GHOSTTY_RENDER_STATE_IMAGE_LAYER_ABOVE_TEXT;
+            if (x >= term->cell_width) x = term->cell_width - 1;
+            if (y >= term->cell_height) y = term->cell_height - 1;
+            const jlong v[IMAGE_FIELDS] = {id, (jlong)generation, layer, z, rect.start.x, row, info.grid_cols, info.grid_rows, x, y,
+                                           info.pixel_width, info.pixel_height, info.source_x, info.source_y,
+                                           info.source_width, info.source_height};
+            n = add_image(term, n, v);
+        }
+    }
+
+    if (n == 0) return 0;
+    if ((*env)->GetArrayLength(env, out) < n * IMAGE_FIELDS) return -n;
+    (*env)->SetLongArrayRegion(env, out, 0, n * IMAGE_FIELDS, term->image_values);
+    return n;
+}
+
+// The image's pixels, if they have arrived, with its width and height.
+static const uint8_t* image_pixels(Term* term, jint id, uint32_t* width, uint32_t* height, GhosttyKittyImageFormat* format,
+                                   size_t* len, uint64_t* generation) {
+    GhosttyKittyGraphics graphics = image_storage(term);
+    GhosttyKittyGraphicsImage image = graphics ? ghostty_kitty_graphics_image(graphics, (uint32_t)id) : NULL;
+    if (!image) return NULL;
+    const uint8_t* data = NULL;
+    const GhosttyKittyGraphicsImageData keys[] = {
+        GHOSTTY_KITTY_IMAGE_DATA_WIDTH, GHOSTTY_KITTY_IMAGE_DATA_HEIGHT, GHOSTTY_KITTY_IMAGE_DATA_FORMAT,
+        GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN, GHOSTTY_KITTY_IMAGE_DATA_GENERATION, GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR,
+    };
+    void* values[] = {width, height, format, len, generation, &data};
+    if (ghostty_kitty_graphics_image_get_multi(image, sizeof keys / sizeof keys[0], keys, values, NULL) != GHOSTTY_SUCCESS) return NULL;
+    return data && *width && *height ? data : NULL;
+}
+
+// An image's width in the high 32 bits and its height in the low ones, or 0 if there is no such image
+// or its pixels haven't arrived.
+JNIEXPORT jlong JNICALL JNI(imageSize)(JNIEnv* env, jclass c, jlong h, jint id) {
+    if (!h) return 0;
+    uint32_t width = 0, height = 0;
+    GhosttyKittyImageFormat format = GHOSTTY_KITTY_IMAGE_FORMAT_RGBA;
+    size_t len = 0;
+    uint64_t generation = 0;
+    if (!image_pixels(TERM(h), id, &width, &height, &format, &len, &generation)) return 0;
+    return ((jlong)width << 32) | height;
+}
+
+// An image's pixels into out as ARGB, row by row. Returns the generation they are, or 0 if there are
+// none or out hasn't room for them.
+JNIEXPORT jlong JNICALL JNI(readImage)(JNIEnv* env, jclass c, jlong h, jint id, jintArray out) {
+    if (!h) return 0;
+    uint32_t width = 0, height = 0;
+    GhosttyKittyImageFormat format = GHOSTTY_KITTY_IMAGE_FORMAT_RGBA;
+    size_t len = 0;
+    uint64_t generation = 0;
+    const uint8_t* p = image_pixels(TERM(h), id, &width, &height, &format, &len, &generation);
+    if (!p) return 0;
+    size_t count = (size_t)width * height;
+    size_t bpp = format == GHOSTTY_KITTY_IMAGE_FORMAT_RGBA ? 4
+        : format == GHOSTTY_KITTY_IMAGE_FORMAT_RGB ? 3
+        : format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA ? 2
+        : format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY ? 1 : 0;
+    if (!bpp || len < count * bpp || (size_t)(*env)->GetArrayLength(env, out) < count) return 0;
+    jint* argb = (*env)->GetPrimitiveArrayCritical(env, out, NULL);
+    if (!argb) return 0;
+    for (size_t i = 0; i < count; i++, p += bpp) {
+        uint32_t r, g, b, a;
+        switch (bpp) {
+            case 4: r = p[0], g = p[1], b = p[2], a = p[3]; break;
+            case 3: r = p[0], g = p[1], b = p[2], a = 255; break;
+            case 2: r = g = b = p[0], a = p[1]; break;
+            default: r = g = b = p[0], a = 255; break;
+        }
+        argb[i] = (jint)(a << 24 | r << 16 | g << 8 | b);
+    }
+    (*env)->ReleasePrimitiveArrayCritical(env, out, argb, 0);
+    return (jlong)generation;
+}
+
+// Move playing animations on to the frame due at now, on a clock that only goes forward. Returns when
+// the next frame is due, on that clock, or -1 if none is playing.
+JNIEXPORT jlong JNICALL JNI(animateImages)(JNIEnv* env, jclass c, jlong h, jlong now) {
+    if (!h || now < 0) return -1;
+    Term* term = TERM(h);
+    GhosttyKittyGraphics graphics = image_storage(term);
+    uint64_t next = 0;
+    if (!graphics || ghostty_kitty_graphics_animation_tick(graphics, (uint64_t)now, &next) != GHOSTTY_SUCCESS) return -1;
+    // The render state lists each image with the generation of the frame it was on.
+    term->changed = 1;
+    return next > (uint64_t)INT64_MAX ? INT64_MAX : (jlong)next;
+}
+
 // --- Snapshots ---------------------------------------------------------------------------------
 //
 // A stream's snapshot arrives over the network a piece at a time. The decoder reads from a buffer
@@ -787,6 +1215,7 @@ typedef struct {
     int started, failed, finished;
     size_t limit;         // the restored terminal's history limit, in rows
     size_t primary_rows;  // history rows restored to the primary screen
+    int images;           // images whose pixels arrived since decoderTakeImages
 } Decoder;
 
 static bool decoder_read(void* userdata, uint8_t* buf, size_t len, size_t* out_len) {
@@ -837,6 +1266,8 @@ JNIEXPORT jlong JNICALL JNI(decoderNew)(JNIEnv* env, jclass c) {
     }
     bool compress = true;
     ghostty_snapshot_decoder_set(d->decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY, &compress);
+    uint64_t images = IMAGE_STORAGE_LIMIT;
+    ghostty_snapshot_decoder_set(d->decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT, &images);
     return (jlong)(intptr_t)d;
 }
 
@@ -928,9 +1359,24 @@ JNIEXPORT jint JNICALL JNI(decoderNext)(JNIEnv* env, jclass c, jlong h, jint max
                 d->finished = 1;
                 return rows;
             }
+        } else if (kind == GHOSTTY_SNAPSHOT_DECODER_PROGRESS_KIND_IMAGE) {
+            // The pixels of an image the screen restored at READY, or of one placed in history: the
+            // screen's come first. None if output since replaced the image.
+            size_t bytes = 0;
+            ghostty_snapshot_decoder_get(d->decoder, GHOSTTY_SNAPSHOT_DECODER_DATA_PROGRESS_IMAGE_BYTES, &bytes);
+            if (bytes) d->images++;
         }
     }
     return rows;
+}
+
+// How many images' pixels decoderNext restored since the last call: the screen may show them now.
+JNIEXPORT jint JNICALL JNI(decoderTakeImages)(JNIEnv* env, jclass c, jlong h) {
+    if (!h) return 0;
+    Decoder* d = (Decoder*)(intptr_t)h;
+    int images = d->images;
+    d->images = 0;
+    return images;
 }
 
 JNIEXPORT jlong JNICALL JNI(decoderReadyBytes)(JNIEnv* env, jclass c, jlong h) {

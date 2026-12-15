@@ -45,6 +45,40 @@ public final class TerminalEmulator {
     private static final int MODE_BRACKETED_PASTE = 2004;
     private static final int MODE_SYNCHRONIZED_OUTPUT = 2026;
 
+    // What readImages gives for each image, in this order (see rexterm.c).
+    public static final int IMAGE_ID = 0;
+    /** Changes with the image's pixels, and is never reused, not even by another terminal: a key for them. */
+    public static final int IMAGE_GENERATION = 1;
+    /** One of the IMAGE_LAYER_ values. */
+    public static final int IMAGE_LAYER = 2;
+    /** The order within its layer: lower first. */
+    public static final int IMAGE_Z = 3;
+    /** The column and row of the image's top-left cell, which may be left of the screen or above the rows asked for. */
+    public static final int IMAGE_COLUMN = 4;
+    public static final int IMAGE_ROW = 5;
+    /** The columns and rows of cells it covers. */
+    public static final int IMAGE_COLUMNS = 6;
+    public static final int IMAGE_ROWS = 7;
+    /** Where in its top-left cell it starts, in the terminal's pixels. */
+    public static final int IMAGE_OFFSET_X = 8;
+    public static final int IMAGE_OFFSET_Y = 9;
+    /** The size it is drawn at, in the terminal's pixels. */
+    public static final int IMAGE_WIDTH = 10;
+    public static final int IMAGE_HEIGHT = 11;
+    /** The part of the image drawn there, in the image's own pixels. */
+    public static final int IMAGE_SOURCE_X = 12;
+    public static final int IMAGE_SOURCE_Y = 13;
+    public static final int IMAGE_SOURCE_WIDTH = 14;
+    public static final int IMAGE_SOURCE_HEIGHT = 15;
+    public static final int IMAGE_FIELDS = 16;
+
+    /** Drawn under the cells' background colors. */
+    public static final int IMAGE_LAYER_BELOW_BACKGROUND = 0;
+    /** Drawn over the background colors and under the text. */
+    public static final int IMAGE_LAYER_BELOW_TEXT = 1;
+    /** Drawn over the text. */
+    public static final int IMAGE_LAYER_ABOVE_TEXT = 2;
+
     /** The number of character rows and columns in the terminal screen. */
     public int mRows, mColumns;
 
@@ -196,6 +230,47 @@ public final class TerminalEmulator {
 
     long nativeLong(int key) {
         return Ghostty.getLong(mHandle, key);
+    }
+
+    /**
+     * The images programs placed over rows [first, first + count) with the Kitty graphics protocol, such as Codex's
+     * pictures: {@link #IMAGE_FIELDS} values for each, from {@link #IMAGE_ID} to {@link #IMAGE_SOURCE_HEIGHT}, in
+     * {@code out}. Pixel sizes and offsets are the terminal's, for cells of {@link #getCellWidthPixels()} by
+     * {@link #getCellHeightPixels()}. Returns how many there are, or minus that if {@code out} hasn't room for them.
+     */
+    public int readImages(int first, int count, long[] out) {
+        return Ghostty.readImages(mHandle, first, count, out);
+    }
+
+    /** An image's width in the high 32 bits and its height in the low ones, or 0 until its pixels have arrived. */
+    public long getImageSize(int id) {
+        return Ghostty.imageSize(mHandle, id);
+    }
+
+    /**
+     * An image's pixels as ARGB, row by row, into {@code argb}, which has room for its width times its height. Returns
+     * their {@link #IMAGE_GENERATION}, or 0 if none were read.
+     */
+    public long readImagePixels(int id, int[] argb) {
+        return Ghostty.readImage(mHandle, id, argb);
+    }
+
+    /**
+     * Move the images a program animates on to the frame due at {@code now}, in {@code SystemClock.uptimeMillis()}.
+     * Returns when the next frame is due, or -1 if no animation is playing.
+     */
+    public long animateImages(long now) {
+        return Ghostty.animateImages(mHandle, now);
+    }
+
+    /** The width of a cell in the terminal's pixels, which image sizes are in: the server's, when it says. */
+    public int getCellWidthPixels() {
+        return (int) Ghostty.getLong(mHandle, Ghostty.CELL_WIDTH);
+    }
+
+    /** The height of a cell in the terminal's pixels. */
+    public int getCellHeightPixels() {
+        return (int) Ghostty.getLong(mHandle, Ghostty.CELL_HEIGHT);
     }
 
     private boolean decMode(int number) {

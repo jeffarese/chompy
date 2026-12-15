@@ -1,5 +1,10 @@
 package com.jeffarese.rexmobile.terminal.emulator;
 
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+
+import androidx.annotation.Keep;
+
 /**
  * The native terminal: libghostty-vt, through the JNI bridge in {@code src/main/cpp/rexterm.c}.
  * <p>
@@ -56,6 +61,9 @@ final class Ghostty {
     static final int SCROLLBACK_ROWS = 9;
     static final int KITTY_KEYBOARD_FLAGS = 10;
     static final int RESIDENT_BYTES = 11;
+    /** A cell's size in pixels, as the server's terminal has it, which images are sized in. */
+    static final int CELL_WIDTH = 12;
+    static final int CELL_HEIGHT = 13;
 
     // Events from takeEvents.
     static final int EVENT_BELL = 1;
@@ -114,6 +122,21 @@ final class Ghostty {
      */
     static native int readScreen(long terminal, boolean all, int[] rows, char[] text, int[] starts, long[] styles, boolean[] wraps);
 
+    /**
+     * See rexterm.c: the Kitty graphics images over rows [first, first + count), {@link TerminalEmulator#IMAGE_FIELDS}
+     * values for each. Returns how many, or minus that if {@code out} hasn't room for them.
+     */
+    static native int readImages(long terminal, int first, int count, long[] out);
+
+    /** An image's width in the high 32 bits and its height in the low ones, 0 until its pixels arrive. */
+    static native long imageSize(long terminal, int id);
+
+    /** An image's pixels as ARGB into {@code out}: the generation they are, or 0 if none were read. */
+    static native long readImage(long terminal, int id, int[] out);
+
+    /** Move playing animations on to the frame due at {@code now}: when the next is due, or -1 if none plays. */
+    static native long animateImages(long terminal, long now);
+
     static native long decoderNew();
 
     static native void decoderFree(long decoder);
@@ -126,4 +149,48 @@ final class Ghostty {
 
     /** The bytes through READY, 0 until they arrive. */
     static native long decoderReadyBytes(long decoder);
+
+    /** How many images' pixels {@link #decoderNext} restored since the last call. */
+    static native int decoderTakeImages(long decoder);
+
+    /** The most pixels a PNG image may have: as many as the terminal keeps of images (see rexterm.c). */
+    static final long MAX_PNG_PIXELS = 32L * 1024 * 1024 / 4;
+
+    /**
+     * Decode a PNG image a program sent with the Kitty graphics protocol, as Android decodes any: its width, its
+     * height, then its pixels as ARGB, not premultiplied, or null if it isn't a PNG that can be. rexterm.c calls
+     * this while output is written.
+     */
+    @Keep
+    static int[] decodePng(byte[] png) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(png, 0, png.length, bounds);
+        if (!"image/png".equals(bounds.outMimeType) || bounds.outWidth <= 0 || bounds.outHeight <= 0
+            || (long) bounds.outWidth * bounds.outHeight > MAX_PNG_PIXELS) return null;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+        options.inPremultiplied = false;
+        options.inScaled = false;
+        Bitmap bitmap;
+        try {
+            bitmap = BitmapFactory.decodeByteArray(png, 0, png.length, options);
+        } catch (OutOfMemoryError e) {
+            return null;
+        }
+        if (bitmap == null) return null;
+        try {
+            final int width = bitmap.getWidth(), height = bitmap.getHeight();
+            if ((long) width * height > MAX_PNG_PIXELS) return null;
+            int[] out = new int[2 + width * height];
+            out[0] = width;
+            out[1] = height;
+            bitmap.getPixels(out, 2, width, 0, 0, width, height);
+            return out;
+        } catch (OutOfMemoryError e) {
+            return null;
+        } finally {
+            bitmap.recycle();
+        }
+    }
 }

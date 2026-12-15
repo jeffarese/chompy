@@ -144,6 +144,12 @@ program that uses the Kitty keyboard protocol, as Claude Code does, gets keys in
 Shift+Enter (the key bar's shift, then ⏎) starts a new line instead of sending the message. A shell
 gets the bytes it always has. The phone sends what Ghostty on the desktop would.
 
+Pictures show as they do on the desktop. An image a program draws with the Kitty graphics protocol,
+as Codex does, covers the same cells on the phone, scaled from the server's cells to the phone's. It
+scrolls into the history with the text, a fresh stream's snapshot brings it back, and an animated one
+plays. Only images sent in the output itself are loaded: a file or shared memory a program names is
+on its machine, not on the phone.
+
 Measured on an emulator and against a live server ([full results](docs/perf/results.md)):
 
 | | |
@@ -315,8 +321,9 @@ scripts/bench-engine.sh                                                       # 
   that machine and add it by its address.
 - **Two style details differ from the server.** An underline's own colour and OSC 8 hyperlinks
   aren't drawn yet ([fidelity results](docs/perf/results.md#2-fidelity)).
-- **Kitty images aren't drawn.** The engine keeps Kitty graphics images, but the view doesn't draw
-  them yet.
+- **Some Kitty images show only on the screen.** An image placed with placeholder characters (as tmux
+  and Codex's fullscreen view place them) or next to another image isn't drawn once it scrolls into
+  the history. One placed at the cursor, as Codex places pictures in its conversation, is.
 - **Keys report presses only.** Soft keyboards don't tell an app when a key is let go, and the
   phone doesn't send a hardware keyboard's releases either, so a program that asks the Kitty
   protocol for release events doesn't get them.

@@ -68,6 +68,11 @@ public final class SnapshotDecoder implements AutoCloseable {
         return rows;
     }
 
+    /** How many images' pixels arrived with the history since the last call, which the screen may show now. */
+    int takeImages() {
+        return mHandle == 0 ? 0 : Ghostty.decoderTakeImages(mHandle);
+    }
+
     @Override
     public void close() {
         if (mHandle == 0) return;
