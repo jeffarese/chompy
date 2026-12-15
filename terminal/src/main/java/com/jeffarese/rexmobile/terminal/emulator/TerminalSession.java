@@ -155,7 +155,12 @@ public class TerminalSession extends TerminalOutput {
     public int restoreHistory(SnapshotDecoder snapshot, int maxPages) {
         if (mEmulator == null) return Ghostty.SNAPSHOT_ERROR;
         final int rows = snapshot.next(maxPages);
-        if (rows <= 0) return rows;
+        // The pixels of the images the screen shows come after it, and the history's with it.
+        final boolean images = snapshot.takeImages() > 0;
+        if (rows <= 0) {
+            if (images) notifyScreenUpdate();
+            return rows;
+        }
         mEmulator.getScreen().changed(0);
         notifyScreenUpdate();
         return rows;
