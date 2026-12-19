@@ -6,9 +6,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.test.core.app.ApplicationProvider
 import com.jeffarese.rexmobile.FakeRex
 import com.jeffarese.rexmobile.terminal.RemoteTerminal
+import com.jeffarese.rexmobile.terminal.emulator.TerminalColors
+import com.jeffarese.rexmobile.terminal.emulator.TextStyle
 import com.jeffarese.rexmobile.ui.Palette
 import com.jeffarese.rexmobile.ui.Rex
-import com.jeffarese.rexmobile.terminal.emulator.TextStyle
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -34,6 +35,7 @@ class ThemesTest {
         model.scope.cancel()
         Rex.wear(Palette.Default)
         RemoteTerminal.themeColors = null
+        RemoteTerminal.syncGlobalFallback(null)
     }
 
     /** The theme is worked out off the main thread and worn on it: keep the main looper going until [done]. */
@@ -91,6 +93,24 @@ class ThemesTest {
         model.settings.terminalColorsFromTheme.value = false
         waitFor("the Mac's terminal colors") { RemoteTerminal.themeColors == null }
         assertEquals(Color(0xFF091A30), Rex.bg)
+    }
+
+    @Test
+    fun turningOffThemeColorsAfterALightThemeResetsTheGlobalScheme() {
+        model.settings.appearance.value = Appearance.LIGHT
+        waitFor("Sandstone") { RemoteTerminal.themeColors === model.themes.byId(Themes.DEFAULT_LIGHT)!!.terminalColors }
+        assertEquals(0xff2b2320.toInt(), TerminalColors.COLOR_SCHEME.mDefaultColors[TextStyle.COLOR_INDEX_FOREGROUND])
+
+        model.settings.terminalColorsFromTheme.value = false
+        waitFor("the fallback reset") { RemoteTerminal.themeColors == null }
+        assertEquals(
+            RemoteTerminal.DEFAULT_COLORS[TextStyle.COLOR_INDEX_FOREGROUND],
+            TerminalColors.COLOR_SCHEME.mDefaultColors[TextStyle.COLOR_INDEX_FOREGROUND],
+        )
+        assertEquals(
+            RemoteTerminal.DEFAULT_COLORS[TextStyle.COLOR_INDEX_BACKGROUND],
+            TerminalColors.COLOR_SCHEME.mDefaultColors[TextStyle.COLOR_INDEX_BACKGROUND],
+        )
     }
 
     @Test

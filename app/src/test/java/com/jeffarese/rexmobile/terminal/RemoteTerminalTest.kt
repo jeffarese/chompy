@@ -7,6 +7,7 @@ import com.jeffarese.rexmobile.model.HostConfig
 import com.jeffarese.rexmobile.model.HostConnection
 import com.jeffarese.rexmobile.rex.StreamState
 import com.jeffarese.rexmobile.rex.TERMINAL_CREATOR
+import com.jeffarese.rexmobile.terminal.emulator.TextStyle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -265,6 +266,49 @@ class RemoteTerminalTest {
 
         t.view = shown.terminalView
         waitFor("the read once shown") { t.screenInfo.value.fullscreen }
+    }
+
+    @Test
+    fun aServerWithoutAThemeMessageDoesNotInheritAStaleLightScheme() {
+        val light = RemoteTerminal.DEFAULT_COLORS.copyOf().also {
+            it[TextStyle.COLOR_INDEX_FOREGROUND] = 0xff2b2320.toInt()
+            it[TextStyle.COLOR_INDEX_BACKGROUND] = 0xfff4ebde.toInt()
+        }
+        RemoteTerminal.syncGlobalFallback(light)
+        RemoteTerminal.themeColors = null
+        try {
+            rex.block("b1").screen = "\u001b[Hhello"
+            val t = start()
+            val shown = showOnScreen(t)
+            waitFor("the first screen") { !t.syncing.value && screen().contains("hello") }
+            t.view = shown.terminalView
+            val emu = t.session.emulator!!
+            assertEquals(
+                RemoteTerminal.DEFAULT_COLORS[TextStyle.COLOR_INDEX_FOREGROUND],
+                emu.mColors.mCurrentColors[TextStyle.COLOR_INDEX_FOREGROUND],
+            )
+            assertEquals(
+                RemoteTerminal.DEFAULT_COLORS[TextStyle.COLOR_INDEX_BACKGROUND],
+                t.terminalBackground.value,
+            )
+        } finally {
+            RemoteTerminal.syncGlobalFallback(null)
+        }
+    }
+
+    @Test
+    fun aThemeMessageUpdatesTerminalBackground() {
+        rex.block("b1").screen = "\u001b[Hhello"
+        val t = start()
+        waitFor("the first screen") { !t.syncing.value && screen().contains("hello") }
+        rex.datas.last().message(
+            buildJsonObject {
+                put("type", "theme")
+                put("foreground", "#1e1e1e")
+                put("background", "#fafafa")
+            },
+        )
+        waitFor("the theme background") { t.terminalBackground.value == 0xfffafafa.toInt() }
     }
 
     private fun screen(): String = terminal!!.session.emulator?.let { ScreenReader.visibleLines(it) }.orEmpty().joinToString("\n")

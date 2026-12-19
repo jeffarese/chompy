@@ -225,6 +225,7 @@ class AppModel(
         val colors = theme?.terminalColors?.takeIf { terminalsToo }
         if (RemoteTerminal.themeColors !== colors) {
             RemoteTerminal.themeColors = colors
+            RemoteTerminal.syncGlobalFallback(colors)
             terminals.values.forEach { it.refreshColors() }
         }
         // For the next launch, to start in it without reading every theme first.
@@ -250,7 +251,9 @@ class AppModel(
         // one the app wore before, kept apart from the rest (see Themes), or its own look, which reads none.
         theme.value.let { t ->
             Rex.wear(t?.let(::paletteOf) ?: Palette.Default)
-            RemoteTerminal.themeColors = t?.terminalColors?.takeIf { settings.terminalColorsFromTheme.value }
+            val colors = t?.terminalColors?.takeIf { settings.terminalColorsFromTheme.value }
+            RemoteTerminal.themeColors = colors
+            RemoteTerminal.syncGlobalFallback(colors)
         }
         scope.launch(Dispatchers.Main) {
             combine(theme, settings.terminalColorsFromTheme.flow) { t, terminalsToo -> t to terminalsToo }
