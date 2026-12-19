@@ -287,6 +287,7 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
     val streamState = terminal?.streamState?.collectAsState()?.value
     val syncing = terminal?.syncing?.collectAsState()?.value ?: true
     val catchingUp = terminal?.catchingUp?.collectAsState()?.value ?: false
+    val terminalBg = terminal?.terminalBackground?.collectAsState()?.value
     // On a server that compresses streams, the tabs either side start streaming once this one is
     // drawn, so swiping or tapping to them shows them at once. Uncompressed, they'd cost too much.
     val compressed by conn.dataCompressed.collectAsState()
@@ -551,8 +552,8 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
         }
 
         // Terminal
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            // Beside a fitted grid this screen's background shows, the theme's: the viewport draws none of its own,
+        Box(Modifier.weight(1f).fillMaxWidth().background(terminalBg?.let(::Color) ?: Rex.bg)) {
+            // Beside a fitted grid this box's background shows, the terminal's: the viewport draws none of its own,
             // which would fill the terminal's whole area again on every frame the terminal changes.
             AndroidView(factory = { viewport }, update = { it.background = null }, modifier = Modifier.fillMaxSize())
             // The last screen stays while it reconnects, faded so it doesn't pass for current. Not at

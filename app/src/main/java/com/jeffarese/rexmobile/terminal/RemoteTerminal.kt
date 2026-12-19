@@ -16,6 +16,8 @@ import com.jeffarese.rexmobile.rex.int
 import com.jeffarese.rexmobile.rex.obj
 import com.jeffarese.rexmobile.rex.str
 import com.jeffarese.rexmobile.terminal.emulator.SnapshotDecoder
+import com.jeffarese.rexmobile.terminal.emulator.TerminalColorScheme
+import com.jeffarese.rexmobile.terminal.emulator.TerminalColors
 import com.jeffarese.rexmobile.terminal.emulator.TerminalSession
 import com.jeffarese.rexmobile.terminal.emulator.TerminalSessionClient
 import com.jeffarese.rexmobile.terminal.emulator.TextStyle
@@ -144,6 +146,9 @@ class RemoteTerminal(
      * flag is also set while the program reports to Rex that it is working.
      */
     val screenInfo: StateFlow<ScreenInfo> = _screenInfo
+    private val _terminalBackground = MutableStateFlow((themeColors ?: DEFAULT_COLORS)[TextStyle.COLOR_INDEX_BACKGROUND])
+    /** The terminal's current background color, including what the host or a program sets. */
+    val terminalBackground: StateFlow<Int> = _terminalBackground
 
     var view: TerminalView? = null
         set(value) {
@@ -160,7 +165,9 @@ class RemoteTerminal(
                 viewed = true
                 value.setWheelSink(wheelSink)
                 value.setWatcher(watcher)
-                colors()?.let { applyThemeGlobally(it) }
+                val c = effectiveColors()
+                applyTheme(c)
+                applyThemeGlobally(c)
                 // Output held back while nothing showed it.
                 flush()
                 main.post { value.onScreenUpdated() }
@@ -238,7 +245,7 @@ class RemoteTerminal(
         if (phase == Phase.LIVE && streamLive && emulator != null) publishScreenInfo(withFyiSoFar(ScreenReader.read(emulator)))
     }
 
-    private val sessionClient = SessionClient { view }
+    private val sessionClient = SessionClient({ view }, ::syncTerminalBackground)
 
     val session = TerminalSession(TRANSCRIPT_ROWS, sessionClient, object : TerminalSession.RemoteInput {
         override fun write(data: ByteArray, offset: Int, count: Int) {
@@ -522,7 +529,7 @@ class RemoteTerminal(
         screenBytes = decoder.readyBytes()
         earlyJob?.cancel()
         main.removeCallbacks(releaseHeldFrame)
-        colors()?.let { applyTheme(it) }
+        applyTheme(effectiveColors())
         shownEarlyIn = SystemClock.uptimeMillis() - freshAt
         // Output since the stream began follows the snapshot: the screen is catching up until it arrives.
         _catchingUp.value = true
@@ -595,7 +602,7 @@ class RemoteTerminal(
         if (phase != Phase.WAITING || paused || snapshotShown) return
         session.clearForFreshStream()
         main.removeCallbacks(releaseHeldFrame)
-        colors()?.let { applyTheme(it) }
+        applyTheme(effectiveColors())
         feed(content.toByteArray())
         shownEarlyIn = SystemClock.uptimeMillis() - freshAt
         _catchingUp.value = true
@@ -739,7 +746,7 @@ class RemoteTerminal(
         held.reset()
         session.clearForFreshStream()
         main.removeCallbacks(releaseHeldFrame)
-        colors()?.let { applyTheme(it) }
+        applyTheme(effectiveColors())
         feed(content.toByteArray())
         if (after.isNotEmpty()) feed(after)
         phase = Phase.LIVE
@@ -840,7 +847,7 @@ class RemoteTerminal(
             "resize" -> setRemoteSize(msg.int("cols") ?: return, msg.int("rows") ?: return)
             "theme" -> {
                 theme = parseTheme(msg)
-                val t = colors()!!
+                val t = effectiveColors()
                 applyTheme(t)
                 // The scheme is shared, and a terminal out of sight mustn't recolor the one on screen: attaching applies it.
                 if (view != null) applyThemeGlobally(t)
@@ -860,24 +867,37 @@ class RemoteTerminal(
     /** The colors to show: the app theme's, else the Mac's, else null for the emulator's own. Main thread only. */
     private fun colors(): IntArray? = themeColors ?: theme
 
+    /** The colors to show, falling back to [DEFAULT_COLORS] when neither the app theme nor the host specifies any. */
+    private fun effectiveColors(): IntArray = colors() ?: DEFAULT_COLORS
+
     /** Show the colors again, as after the app's theme changed. Main thread only. */
     fun refreshColors() {
-        val c = colors() ?: DEFAULT_COLORS
+        val c = effectiveColors()
         applyTheme(c)
         if (view != null) applyThemeGlobally(c)
         view?.onScreenUpdated()
     }
 
     private fun applyTheme(colors: IntArray) {
-        val emu = session.emulator ?: return
+        val emu = session.emulator
+        if (emu == null) {
+            _terminalBackground.value = colors[TextStyle.COLOR_INDEX_BACKGROUND]
+            return
+        }
         System.arraycopy(colors, 0, emu.mColors.mCurrentColors, 0, colors.size)
         // The colors the program set stay over the theme, as a restored snapshot's do.
         emu.applyProgramColors()
+        syncTerminalBackground()
+    }
+
+    private fun syncTerminalBackground() {
+        val emu = session.emulator ?: return
+        _terminalBackground.value = emu.mColors.mCurrentColors[TextStyle.COLOR_INDEX_BACKGROUND]
     }
 
     /** A reset in the stream falls back to the global scheme, so keep it on this terminal's theme. */
     private fun applyThemeGlobally(colors: IntArray) {
-        System.arraycopy(colors, 0, com.jeffarese.rexmobile.terminal.emulator.TerminalColors.COLOR_SCHEME.mDefaultColors, 0, colors.size)
+        System.arraycopy(colors, 0, TerminalColors.COLOR_SCHEME.mDefaultColors, 0, colors.size)
     }
 
     // ---- Input ----
@@ -1432,9 +1452,18 @@ class RemoteTerminal(
 
         /**
          * The app theme's terminal colors, shown in place of the ones the Mac sends; null for the Mac's.
-         * Main thread only: set it with [refreshColors] for each terminal.
+         * Main thread only: set it with [syncGlobalFallback] and [refreshColors] for each terminal.
          */
         var themeColors: IntArray? = null
+
+        /**
+         * Keep the shared fallback scheme matching [colors] (or [DEFAULT_COLORS] when null) even when
+         * no terminal view is currently attached, as while changing themes in Settings.
+         */
+        fun syncGlobalFallback(colors: IntArray?) {
+            val src = colors ?: DEFAULT_COLORS
+            System.arraycopy(src, 0, TerminalColors.COLOR_SCHEME.mDefaultColors, 0, src.size)
+        }
 
         /** Parse a `theme` message into the emulator's 259 colors, starting from the defaults. */
         fun parseTheme(msg: JsonObject): IntArray {
@@ -1456,7 +1485,7 @@ class RemoteTerminal(
         }
 
         /** The emulator's built-in colors, with a background that matches the app. */
-        val DEFAULT_COLORS: IntArray = com.jeffarese.rexmobile.terminal.emulator.TerminalColorScheme().mDefaultColors.copyOf().also {
+        val DEFAULT_COLORS: IntArray = TerminalColorScheme().mDefaultColors.copyOf().also {
             it[TextStyle.COLOR_INDEX_BACKGROUND] = 0xff0e0e12.toInt()
             it[TextStyle.COLOR_INDEX_FOREGROUND] = 0xffe6e6ef.toInt()
             it[TextStyle.COLOR_INDEX_CURSOR] = 0xffff5a8a.toInt()
@@ -1658,7 +1687,10 @@ internal object AnswerEnter {
 }
 
 /** Forwards emulator callbacks to the attached view. */
-private class SessionClient(private val view: () -> TerminalView?) : TerminalSessionClient {
+private class SessionClient(
+    private val view: () -> TerminalView?,
+    private val onColorsUpdated: () -> Unit = {},
+) : TerminalSessionClient {
     override fun onTextChanged(changedSession: TerminalSession) {
         view()?.onScreenUpdated()
     }
@@ -1679,7 +1711,10 @@ private class SessionClient(private val view: () -> TerminalView?) : TerminalSes
     }
 
     override fun onBell(session: TerminalSession) = Unit
-    override fun onColorsChanged(session: TerminalSession) = Unit
+    override fun onColorsChanged(session: TerminalSession) {
+        onColorsUpdated()
+        view()?.onScreenUpdated()
+    }
     override fun onTerminalCursorStateChange(state: Boolean) = Unit
     override fun getTerminalCursorStyle(): Int? = null
     override fun logError(tag: String?, message: String?) = Unit
