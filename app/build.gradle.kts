@@ -112,7 +112,11 @@ android {
         compose = true
         buildConfig = true
     }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    packaging {
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // JSch's and Bouncy Castle's for newer Java, which Android doesn't read.
+        resources.excludes += "/META-INF/versions/**"
+    }
     // Fonts stored as they are load straight from the APK, where deflated ones are inflated into memory first.
     androidResources { noCompress += "ttf" }
     testOptions {
@@ -122,7 +126,7 @@ android {
         unitTests.all { test ->
             // The terminal engine built for this Mac (scripts/build-libghostty.sh).
             test.systemProperty("java.library.path", rootProject.file("terminal/native/host").path)
-            listOf("REX_LIVE_HOST", "REX_LIVE_READONLY_HOST").forEach { name ->
+            listOf("REX_LIVE_HOST", "REX_LIVE_READONLY_HOST", "REX_LIVE_SSH_DIR").forEach { name ->
                 System.getenv(name)?.let { test.environment(name, it) }
             }
         }
@@ -172,6 +176,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-process:2.8.7")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // Hosts at ssh:// addresses. Android has no curve25519 or Ed25519 of its own before 13; JSch takes them from Bouncy Castle.
+    implementation("com.github.mwiede:jsch:2.28.9")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
     // Scans a pairing code without the camera permission: Play services draws the scanner.
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")

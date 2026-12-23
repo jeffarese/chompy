@@ -1,6 +1,6 @@
 # Chompy's privacy policy
 
-Last updated: 3 December 2026
+Last updated: 23 December 2026
 
 Chompy is an Android client for Rex servers you run yourself. It has no servers, accounts, analytics,
 ads or crash reporting of its own. Its developer receives nothing from the app.
@@ -28,6 +28,7 @@ Notifications are made on the phone, from what your servers report. No push serv
 
 The hosts you added, your settings, which finished results you've already seen, a log of how the app
 reconnected after it was away, and the last crash report, which Settings shows you and nothing sends.
+If you connect over SSH, also this phone's SSH key and the keys of the servers you trusted.
 They stay in the app's private storage, aren't included in Android's backups, and go when you
 uninstall Chompy.
 

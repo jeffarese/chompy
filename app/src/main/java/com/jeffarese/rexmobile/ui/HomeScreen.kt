@@ -1276,13 +1276,14 @@ fun ConnectionDot(status: ConnStatus) {
 
 /** Why a host can't be reached, in terms of what to check, with the connection's own words faint under it. */
 @Composable
-internal fun HostProblem(error: String, url: String, color: Color = Rex.textDim, fontSize: TextUnit = 14.sp) {
+internal fun HostProblem(error: String, url: String, color: Color = Rex.textDim, fontSize: TextUnit = 14.sp, onRetry: () -> Unit = {}) {
     val problem = classify(error)
     Text(hint(problem, url, error), color = color, fontSize = fontSize)
     // The hint for an error it can't place already quotes it.
     if (problem != Problem.OTHER) {
         Text(error, color = Rex.textFaint, fontSize = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
+    SshFix(problem, url, onRetry)
 }
 
 /** In place of the sessions of a host that has none to show. */
@@ -1300,7 +1301,7 @@ private fun HostStatusCard(conn: HostConnection, state: HostState) {
             state.status == ConnStatus.OFFLINE || (state.status == ConnStatus.CONNECTING && error != null) -> {
                 Text("Can't reach this host", color = Rex.text, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
                 Spacer(Modifier.height(4.dp))
-                if (error != null) HostProblem(error, conn.config.url)
+                if (error != null) HostProblem(error, conn.config.url) { conn.connect(); conn.ensureAlive(force = true) }
                 else Text("Is Tailscale on, and Rex running there?", color = Rex.textDim, fontSize = 14.sp)
                 Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                     WaitingSpinner(Modifier.size(12.dp), color = Rex.textFaint)

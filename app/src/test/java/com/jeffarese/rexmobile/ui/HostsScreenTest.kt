@@ -62,23 +62,25 @@ class HostsScreenTest {
     }
 
     @Test
-    fun importTakesAHostsHttpsAddressAndSkipsOneReachedOverSsh() {
+    fun importPrefersAHostsHttpsAddressAndSkipsAnSshOneWithoutAUser() {
         assertEquals(
             "https://box-rex.tail1234.ts.net",
             importableUrl(RemoteHost(label = "Box", endpoints = listOf("ssh://hank@box", "box-rex.tail1234.ts.net"))),
         )
-        assertEquals(null, importableUrl(RemoteHost(label = "Box", endpoints = listOf("ssh://hank@box"))))
+        assertEquals("ssh://hank@box", importableUrl(RemoteHost(label = "Box", endpoints = listOf("ssh://hank@box"))))
+        assertEquals(null, importableUrl(RemoteHost(label = "Box", endpoints = listOf("ssh://box"))))
         assertEquals(
-            "Added Mini. Skipped Box: Chompy can't connect over SSH, only to a Rex server's own address.",
-            importMessage(reached = 1, unreachable = 0, added = listOf("Mini"), overSsh = listOf("Box")),
+            "Added Mini. Skipped Box: add it here as ssh://user@host, as its address names no user.",
+            importMessage(reached = 1, unreachable = 0, added = listOf("Mini"), noUser = listOf("Box")),
         )
         assertEquals("No new hosts found. One host couldn't be reached.", importMessage(1, 1, emptyList(), emptyList()))
     }
 
     @Test
-    fun aHostKeptAtAnSshAddressIsDropped() {
+    fun aHostKeptAtAnSshAddressWithoutAUserIsDropped() {
         val ssh = HostConfig(label = "Box", url = "ssh://box")
-        assertEquals(listOf(studio, laptop), HostStore.connectable(listOf(studio, ssh, laptop)))
+        val login = HostConfig(label = "Box", url = "ssh://hank@box")
+        assertEquals(listOf(studio, login, laptop), HostStore.connectable(listOf(studio, ssh, login, laptop)))
     }
 
     @Test

@@ -53,6 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.jeffarese.rexmobile.rex.StreamState
+import com.jeffarese.rexmobile.rex.ssh.SshTunnels
 import com.jeffarese.rexmobile.terminal.RemoteTerminal
 import okhttp3.OkHttpClient
 import java.io.File
@@ -75,6 +76,8 @@ class AppModel(
         .pingInterval(30, TimeUnit.SECONDS)
         .build(),
 ) {
+    init { SshTunnels.install(context) }
+
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     val hostStore = HostStore(context)

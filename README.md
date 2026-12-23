@@ -53,6 +53,23 @@ the certificate:
 
 More Macs go in the same way from Hosts (**+**, then **Scan pairing code** or an address).
 
+### Or connect over SSH
+
+Chompy also reaches Rex through the machine's own SSH server, without Tailscale or a port of Rex's.
+
+1. On a Mac, turn on **Remote Login** in System Settings, under General, Sharing.
+2. In Chompy, enter `ssh://user@host`, or `ssh://user@host:port`. It shows this phone's SSH key: tap
+   **Copy command** or **Send command**, and run the command on the computer. It adds the key to
+   `~/.ssh/authorized_keys`.
+3. Tap **Connect**, then **Check the key**, and compare the fingerprint with the one the computer
+   prints. Trust it, and the app connects.
+
+The phone has to reach the machine: on its network, or over a VPN. The key is made in Android's keystore,
+which never gives out its private half. A server whose key changes is refused until you trust the new one.
+Each machine gets one SSH connection, and every terminal is a channel of it to Rex's Unix socket
+(`direct-streamlocal@openssh.com`); nothing listens on the phone. If Rex isn't running there, connecting
+starts it, as desktop Rex does. To take the phone's access away, remove its line from `authorized_keys`.
+
 ## On a phone, the agents come first
 
 A phone is a poor place to type into a terminal and a good place to keep an eye on work. So Home
@@ -316,9 +333,8 @@ scripts/bench-engine.sh                                                       # 
 ## What it doesn't do yet
 
 - **arm64 only.** libghostty-vt is built for `arm64-v8a`, which nearly every current phone is.
-- **No SSH hosts.** The app talks to a Rex server's own address, over https. Import hosts skips a
-  host that desktop Rex reaches over SSH, and says so; to see it on the phone, run Rex's server on
-  that machine and add it by its address.
+- **SSH logs in with the phone's key only.** There are no passwords, other keys, jump hosts or
+  `ssh_config` names. Import hosts skips an SSH host whose address names no user.
 - **Two style details differ from the server.** An underline's own colour and OSC 8 hyperlinks
   aren't drawn yet ([fidelity results](docs/perf/results.md#2-fidelity)).
 - **Some Kitty images show only on the screen.** An image placed with placeholder characters (as tmux

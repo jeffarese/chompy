@@ -83,7 +83,10 @@ import androidx.compose.ui.unit.sp
 import com.jeffarese.rexmobile.R
 import com.jeffarese.rexmobile.model.AppModel
 import com.jeffarese.rexmobile.model.HostStore
+import com.jeffarese.rexmobile.rex.ssh.SshTarget
 import com.jeffarese.rexmobile.ui.Rex
+import com.jeffarese.rexmobile.ui.SshFix
+import com.jeffarese.rexmobile.ui.SshKeyCard
 import com.jeffarese.rexmobile.ui.readableWidth
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -206,7 +209,7 @@ private fun MacStep(onNext: () -> Unit) {
     val context = LocalContext.current
     StepLayout("I've done this", onNext) {
         Text("Set up your Mac", style = MaterialTheme.typography.headlineMedium, color = Rex.text)
-        Text("Your phone reaches Rex over Tailscale. Rex has it built in, so the Mac needs nothing else installed.", color = Rex.textDim)
+        Text("Your phone reaches Rex over Tailscale. Rex has it built in, so the Mac needs nothing else installed.\n\nTo use SSH instead, turn on Remote Login in the Mac's Sharing settings and go on.", color = Rex.textDim)
         SetupCard(1, "Turn on Serve over Tailscale") {
             Text(
                 "In Rex on your Mac, open Settings, then Server. The first time, finish signing in to Tailscale in your browser.",
@@ -319,7 +322,7 @@ private fun ConnectStep(model: AppModel, onAdded: () -> Unit) {
     ) {
         Text("Add your Mac", style = MaterialTheme.typography.headlineMedium, color = Rex.text)
         Text("Scan the Mac's pairing code, from rex server tailscale pair, or enter the address from Rex's Server settings. " +
-            "The app checks it can connect before adding it.", color = Rex.textDim)
+            "The app checks it can connect before adding it.\n\nWithout Tailscale, enter ssh://user@host to go over SSH.", color = Rex.textDim)
         val editable = connected == null && probe != Probe.Testing
         OutlinedButton(onClick = ::scan, enabled = editable, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Outlined.QrCodeScanner, null, tint = Rex.accent)
@@ -333,6 +336,7 @@ private fun ConnectStep(model: AppModel, onAdded: () -> Unit) {
             keyboardOptions = AddressKeyboard,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (connected == null && SshTarget.isSsh(address)) SshKeyCard()
         val suggested = (checkAddress(address) as? AddressCheck.Ok)?.let { HostStore.hostLabelFrom(it.url) }
         OutlinedTextField(
             label, { label = it },
@@ -392,6 +396,7 @@ private fun ConnectStep(model: AppModel, onAdded: () -> Unit) {
                         Text("Couldn't connect", color = Rex.text, fontWeight = FontWeight.Medium)
                         Text(p.hint, color = Rex.textDim, fontSize = 13.sp, lineHeight = 18.sp)
                         if (p.problem != Problem.OTHER) p.detail?.let { Text(it, color = Rex.textFaint, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 2) }
+                        SshFix(p.problem, p.url, onFixed = ::connect)
                     }
                 }
                 // The Mac may just be asleep or offline right now.

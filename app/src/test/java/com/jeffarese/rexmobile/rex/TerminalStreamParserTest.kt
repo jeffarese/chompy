@@ -109,9 +109,10 @@ class TerminalStreamParserTest {
     }
 
     @Test
-    fun anSshAddressIsNotAHostUrl() {
+    fun anSshAddressWithoutAUserIsNotAHostUrl() {
         // OkHttp threw on one off the main thread, and the app crashed (#6).
-        listOf("ssh://hank@box", "ssh://box:22", "SSH://box", "sftp://box").forEach {
+        assertEquals("ssh://hank@box", ControlConnection.normalizeHostUrl("ssh://hank@box"))
+        listOf("ssh://box:22", "SSH://box", "sftp://box").forEach {
             assertTrue(it, runCatching { ControlConnection.normalizeHostUrl(it) }.isFailure)
         }
     }

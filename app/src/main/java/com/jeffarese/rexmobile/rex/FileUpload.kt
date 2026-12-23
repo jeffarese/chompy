@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
+import com.jeffarese.rexmobile.rex.ssh.reaching
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -91,7 +92,7 @@ class FileUpload(
             .url("${ControlConnection.toWs(baseUrl)}/api/data")
             .header("Sec-WebSocket-Protocol", BYTES_SUBPROTOCOL)
             .build()
-        val socket = http.newWebSocket(request, object : WebSocketListener() {
+        val socket = http.reaching(baseUrl).newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 webSocket.send(hello.toByteString())
             }

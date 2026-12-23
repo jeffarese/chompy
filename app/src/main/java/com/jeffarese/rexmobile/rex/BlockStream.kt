@@ -8,6 +8,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
+import com.jeffarese.rexmobile.rex.ssh.reaching
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -58,7 +59,7 @@ class BlockStream(
     private val listener: BlockStreamListener,
 ) {
     // One that sends none already, such as a test's, is used as it is.
-    private val client = if (http.pingIntervalMillis == 0) http else http.newBuilder().pingInterval(0, TimeUnit.SECONDS).build()
+    private val client = if (http.pingIntervalMillis == 0) http.reaching(baseUrl) else http.reaching(baseUrl).newBuilder().pingInterval(0, TimeUnit.SECONDS).build()
     private val lock = Any()
     private var ws: WebSocket? = null
     private var parser: TerminalStreamParser? = null
