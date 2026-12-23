@@ -4,6 +4,7 @@ import android.content.Context
 import com.jeffarese.rexmobile.BuildConfig
 import com.jeffarese.rexmobile.rex.ControlConnection
 import com.jeffarese.rexmobile.rex.RexJson
+import com.jeffarese.rexmobile.rex.ssh.SshTarget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
@@ -14,7 +15,7 @@ import java.util.UUID
 data class HostConfig(
     val id: String = UUID.randomUUID().toString(),
     val label: String,
-    /** The server's base URL, such as https://studio-rex.tail1234.ts.net. */
+    /** The server's base URL, such as https://studio-rex.tail1234.ts.net, or ssh://me@studio.lan. */
     val url: String,
     val icon: String? = null,
 )
@@ -76,14 +77,15 @@ class HostStore(context: Context) {
 
     companion object {
         /**
-         * The hosts the app can connect to. Importing used to keep a host desktop Rex reaches over
-         * SSH at its ssh:// address, and OkHttp threw on it, off the main thread, on every start.
+         * The hosts the app can connect to. An address it can't use would throw off the main thread, on
+         * every start: importing once kept ssh:// ones without a user name.
          */
         internal fun connectable(hosts: List<HostConfig>): List<HostConfig> =
-            hosts.filter { it.url.startsWith("https://", ignoreCase = true) || it.url.startsWith("http://", ignoreCase = true) }
+            hosts.filter { h -> runCatching { ControlConnection.normalizeHostUrl(h.url) }.isSuccess && "://" in h.url }
 
         /** "studio-rex.tail1234.ts.net" → "studio-rex". */
         fun hostLabelFrom(url: String): String =
-            url.substringAfter("://").substringBefore('.').substringBefore(':')
+            if (SshTarget.isSsh(url)) SshTarget.parse(url).host.let { if (it.first().isDigit() || ':' in it) it else it.substringBefore('.') }
+            else url.substringAfter("://").substringBefore('.').substringBefore(':')
     }
 }

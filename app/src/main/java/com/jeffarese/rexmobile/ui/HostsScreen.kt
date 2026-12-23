@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
@@ -61,6 +63,7 @@ import com.jeffarese.rexmobile.model.HostConfig
 import com.jeffarese.rexmobile.model.HostStore
 import com.jeffarese.rexmobile.rex.ControlConnection
 import com.jeffarese.rexmobile.rex.RemoteHost
+import com.jeffarese.rexmobile.rex.ssh.SshTarget
 import com.jeffarese.rexmobile.ui.onboarding.AddressCheck
 import com.jeffarese.rexmobile.ui.onboarding.AddressKeyboard
 import com.jeffarese.rexmobile.ui.onboarding.checkAddress
@@ -94,7 +97,7 @@ fun HostsScreen(model: AppModel, onBack: () -> Unit) {
                         Text("No hosts yet.", color = Rex.textDim, modifier = Modifier.padding(16.dp))
                     }
                     hosts.forEachIndexed { i, h ->
-                        val st = states.firstOrNull { it.first.id == h.id }?.second
+                        val (conn, st) = states.firstOrNull { it.first.id == h.id } ?: (null to null)
                         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             st?.let { ConnectionDot(it.status) }
                             Spacer(Modifier.width(12.dp))
@@ -102,7 +105,7 @@ fun HostsScreen(model: AppModel, onBack: () -> Unit) {
                                 Text(h.label, color = Rex.text, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(h.url.removePrefix("https://"), color = Rex.textDim, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (st?.error != null && st.status != ConnStatus.ONLINE) {
-                                    HostProblem(st.error, h.url, color = Rex.error, fontSize = 12.sp)
+                                    HostProblem(st.error, h.url, color = Rex.error, fontSize = 12.sp) { conn?.connect(); conn?.ensureAlive(force = true) }
                                 }
                             }
                             IconButton(onClick = { editing = h }) { Icon(Icons.Outlined.Edit, "Edit", tint = Rex.textDim) }
@@ -144,7 +147,8 @@ fun HostsScreen(model: AppModel, onBack: () -> Unit) {
             item {
                 Text(
                     "Each host is a Rex server serving over Tailscale (rex server tailscale on). This phone must be on the same " +
-                        "tailnet, signed in as the same Tailscale user unless the server allows other members.",
+                        "tailnet, signed in as the same Tailscale user unless the server allows other members.\n\n" +
+                        "Or reach one over SSH, without Tailscale: add it as ssh://user@host, with Remote Login on there.",
                     color = Rex.textFaint, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
@@ -210,7 +214,7 @@ private fun HostDialog(store: HostStore, host: HostConfig?, onClose: () -> Unit)
         onDismissRequest = onClose,
         title = { Text(if (host == null) "Add a host" else "Edit host") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 // The Mac's pairing code, as in the welcome: the scanned address fills the field, to name and save.
                 OutlinedButton(
                     onClick = {
@@ -237,6 +241,7 @@ private fun HostDialog(store: HostStore, host: HostConfig?, onClose: () -> Unit)
                     keyboardOptions = AddressKeyboard,
                     modifier = Modifier.focusRequester(focus),
                 )
+                if (SshTarget.isSsh(address)) SshKeyCard()
                 OutlinedTextField(
                     label, { label = it },
                     label = { Text("Name") }, placeholder = { Text("Studio") }, singleLine = true,
@@ -260,13 +265,13 @@ internal suspend fun importHosts(model: AppModel): String = coroutineScope {
         .map { conn -> async { runCatching { conn.remoteHosts() }.getOrNull() } }
         .awaitAll().filterNotNull()
     val added = mutableListOf<String>()
-    val overSsh = mutableListOf<String>()
+    val noUser = mutableListOf<String>()
     for (list in lists) {
         for (h in list.hosts) {
             if (h.endpoints.isEmpty()) continue
             val url = importableUrl(h)
             if (url == null) {
-                if (h.label !in overSsh) overSsh += h.label
+                if (h.label !in noUser) noUser += h.label
                 continue
             }
             if (model.hostStore.hosts.value.any { it.url.equals(url, ignoreCase = true) }) continue
@@ -274,21 +279,22 @@ internal suspend fun importHosts(model: AppModel): String = coroutineScope {
             added += h.label
         }
     }
-    importMessage(reached = lists.size, unreachable = conns.size - lists.size, added = added, overSsh = overSsh)
+    importMessage(reached = lists.size, unreachable = conns.size - lists.size, added = added, noUser = noUser)
 }
 
 /**
- * The address to add for a host another server knows: its first http(s) one. A host desktop Rex reaches
- * over SSH has only an ssh:// endpoint, which the app can't connect to, so it has none.
+ * The address to add for a host another server knows: its first http(s) one, or else its first over SSH.
+ * One without a user name leaves that to the other machine's ssh config, which this phone doesn't have.
  */
 internal fun importableUrl(host: RemoteHost): String? =
-    host.endpoints.firstNotNullOfOrNull { runCatching { ControlConnection.normalizeHostUrl(it) }.getOrNull() }
+    host.endpoints.mapNotNull { runCatching { ControlConnection.normalizeHostUrl(it) }.getOrNull() }
+        .let { urls -> urls.firstOrNull { !SshTarget.isSsh(it) } ?: urls.firstOrNull() }
 
-internal fun importMessage(reached: Int, unreachable: Int, added: List<String>, overSsh: List<String>): String {
+internal fun importMessage(reached: Int, unreachable: Int, added: List<String>, noUser: List<String>): String {
     if (reached == 0) return "None of your hosts could be reached."
     val skipped = when {
-        overSsh.isEmpty() -> ""
-        else -> " Skipped ${overSsh.joinToString(", ")}: Chompy can't connect over SSH, only to a Rex server's own address."
+        noUser.isEmpty() -> ""
+        else -> " Skipped ${noUser.joinToString(", ")}: add it here as ssh://user@host, as its address names no user."
     }
     val notReached = when (unreachable) {
         0 -> ""

@@ -12,6 +12,8 @@ import com.jeffarese.rexmobile.rex.ControlConnection
 import com.jeffarese.rexmobile.rex.ControlListener
 import com.jeffarese.rexmobile.rex.SessionList
 import com.jeffarese.rexmobile.rex.Welcome
+import com.jeffarese.rexmobile.rex.ssh.SshProblem
+import com.jeffarese.rexmobile.rex.ssh.SshTarget
 import com.jeffarese.rexmobile.rex.str
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -55,12 +57,24 @@ sealed interface AddressCheck {
 /**
  * Accepts what the Mac shows, with or without https://, and a host:port. Plain http:// is only for
  * a tailnet or this network, as in Rex's own apps: a tailnet's traffic is encrypted underneath.
+ * ssh://user@host goes over SSH.
  */
 fun checkAddress(input: String): AddressCheck {
     if (input.isBlank()) return AddressCheck.Invalid("Enter your Mac's Rex address")
+    if (SshTarget.isSsh(input)) {
+        return runCatching { SshTarget.parse(input) }.fold(
+            { AddressCheck.Ok(it.url) },
+            {
+                AddressCheck.Invalid(
+                    if (it.message == SshTarget.NO_USER) "Say who to log in as, such as ssh://me@192.168.1.20"
+                    else "That isn't an SSH address. It looks like ssh://me@192.168.1.20",
+                )
+            },
+        )
+    }
     val scheme = Regex("^\\s*([a-z][a-z0-9+.-]*)://", RegexOption.IGNORE_CASE).find(input)?.groupValues?.get(1)?.lowercase()
     if (scheme != null && scheme !in setOf("https", "http", "wss", "ws")) {
-        return AddressCheck.Invalid("Use an https:// address, such as https://mac-rex.tail1234.ts.net")
+        return AddressCheck.Invalid("Use an https:// address, such as https://mac-rex.tail1234.ts.net, or ssh://user@host")
     }
     val url = runCatching { ControlConnection.normalizeHostUrl(input) }.getOrNull()
         ?: return AddressCheck.Invalid("That isn't an address. It looks like mac-rex.tail1234.ts.net")
@@ -143,7 +157,11 @@ fun tailscaleState(context: Context): Tailscale {
 }
 
 /** Why a connection test failed, as far as the error says. */
-enum class Problem { NOT_FOUND, NO_ANSWER, TURNED_AWAY, NOT_SECURE, NOT_REX, PROXY_ERROR, OTHER }
+enum class Problem {
+    NOT_FOUND, NO_ANSWER, TURNED_AWAY, NOT_SECURE, NOT_REX, PROXY_ERROR,
+    SSH_UNKNOWN_SERVER, SSH_SERVER_CHANGED, SSH_REFUSED, SSH_NO_REX, SSH_NOT_RUNNING, SSH_NO_FORWARDING,
+    OTHER,
+}
 
 /** OkHttp's "Expected HTTP 101 response but was '502 Bad Gateway'" → "502 Bad Gateway". */
 internal fun httpStatus(reason: String?): String? =
@@ -153,6 +171,12 @@ internal fun httpStatus(reason: String?): String? =
 fun classify(reason: String?): Problem {
     val r = reason.orEmpty().lowercase()
     return when {
+        reason == SshProblem.UNKNOWN_SERVER -> Problem.SSH_UNKNOWN_SERVER
+        reason == SshProblem.SERVER_CHANGED -> Problem.SSH_SERVER_CHANGED
+        reason == SshProblem.REFUSED -> Problem.SSH_REFUSED
+        reason == SshProblem.NO_REX -> Problem.SSH_NO_REX
+        reason == SshProblem.NOT_RUNNING -> Problem.SSH_NOT_RUNNING
+        reason == SshProblem.NO_FORWARDING -> Problem.SSH_NO_FORWARDING
         listOf("unable to resolve host", "no address associated", "nodename nor servname", "name or service not known", "unknownhost")
             .any { it in r } -> Problem.NOT_FOUND
         // OkHttp: "Expected HTTP 101 response but was '403 Forbidden'".
@@ -170,8 +194,22 @@ fun classify(reason: String?): Problem {
 
 /** What to tell the user, in terms of what they can change on the phone or the Mac. */
 fun hint(problem: Problem, url: String, reason: String?): String {
-    val host = url.substringAfter("://").substringBefore(':')
+    val ssh = SshTarget.isSsh(url)
+    val host = if (ssh) hostOf(url) else url.substringAfter("://").substringBefore(':')
+    // Over SSH, Tailscale may have no part in it.
+    if (ssh && problem == Problem.NOT_FOUND) return "Can't find $host. Check the address, and that this phone is on its network or VPN."
+    if (ssh && problem == Problem.NO_ANSWER) {
+        return "$host didn't answer. Check that this phone is on its network or VPN, that it's awake, and that it allows SSH: " +
+            "on a Mac, Remote Login in System Settings, under Sharing."
+    }
     return when (problem) {
+        Problem.SSH_UNKNOWN_SERVER -> "First time connecting to $host. Check its key before going on."
+        Problem.SSH_SERVER_CHANGED -> "$host has a different key than the one you trusted. It may have been set up again, or something may be " +
+            "answering in its place."
+        Problem.SSH_REFUSED -> "$host doesn't let this phone in as ${SshTarget.parse(url).user}. Add the phone's key there, then try again."
+        Problem.SSH_NO_REX -> "Logged in to $host, but found no rex there. Install Rex, with its command in ~/.local/bin."
+        Problem.SSH_NOT_RUNNING -> "Logged in to $host, but Rex isn't running there. Open Rex, or run rex server start."
+        Problem.SSH_NO_FORWARDING -> "$host doesn't let SSH reach Rex. Its sshd_config needs AllowStreamLocalForwarding on."
         Problem.NOT_FOUND -> "Can't find $host. Check the address, and that Tailscale is connected on this phone."
         Problem.NO_ANSWER -> "$host didn't answer. Check that Tailscale is connected on this phone, and that Rex on your Mac is serving over Tailscale."
         Problem.TURNED_AWAY -> "Rex turned this phone away. Sign in to Tailscale here with the Mac's account, " +

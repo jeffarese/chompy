@@ -1,6 +1,8 @@
 package com.jeffarese.rexmobile.rex
 
 import com.jeffarese.rexmobile.BuildConfig
+import com.jeffarese.rexmobile.rex.ssh.SshTarget
+import com.jeffarese.rexmobile.rex.ssh.reaching
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
@@ -57,7 +59,7 @@ class ControlConnection(
 
     private class Pending(val method: String, val result: CompletableDeferred<JsonElement>)
 
-    private val ws: WebSocket = client.newWebSocket(
+    private val ws: WebSocket = client.reaching(baseUrl).newWebSocket(
         Request.Builder()
             .url("${toWs(baseUrl)}/api/control")
             .header("Sec-WebSocket-Protocol", CONTROL_PROTOCOL)
@@ -89,7 +91,7 @@ class ControlConnection(
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish(code, reason)
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
-                finish(1006, t.message ?: "connection failed")
+                finish(1006, t.message?.let(SshTarget::readable) ?: "connection failed")
         },
     )
 
@@ -190,16 +192,19 @@ class ControlConnection(
     }
 
     companion object {
+        /** The WebSocket address for [baseUrl]. An ssh:// one's is only for a client from [reaching]. */
         fun toWs(baseUrl: String) =
-            baseUrl.replaceFirst(Regex("^https:", RegexOption.IGNORE_CASE), "wss:")
+            if (SshTarget.isSsh(baseUrl)) "ws://" + SshTarget.parse(baseUrl).tunnelHost
+            else baseUrl.replaceFirst(Regex("^https:", RegexOption.IGNORE_CASE), "wss:")
                 .replaceFirst(Regex("^http:", RegexOption.IGNORE_CASE), "ws:")
 
         /**
-         * Turn a host address into an https:// base URL. Accepts bare names, host:port and URLs. Any
-         * scheme but http(s) and ws(s), such as the ssh:// of a host desktop Rex reaches over SSH, is
-         * refused: the app only speaks Rex's HTTP API, and OkHttp throws on anything else.
+         * Turn a host address into an https:// base URL. Accepts bare names, host:port and URLs. An
+         * ssh:// address stays one, and has to name the user. Any scheme but these and ws(s) is refused:
+         * OkHttp throws on anything else.
          */
         fun normalizeHostUrl(input: String): String {
+            if (SshTarget.isSsh(input)) return SshTarget.parse(input).url
             var s = input.trim().trimEnd('/')
             if (!Regex("^[a-z][a-z0-9+.-]*://", RegexOption.IGNORE_CASE).containsMatchIn(s)) s = "https://$s"
             s = s.replaceFirst(Regex("^wss:", RegexOption.IGNORE_CASE), "https:")

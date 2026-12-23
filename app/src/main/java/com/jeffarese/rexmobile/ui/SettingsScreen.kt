@@ -853,6 +853,8 @@ private val NOTICES = listOf(
     "libghostty-vt, from Ghostty" to "MIT License, below, with what is built into it.",
     "Termux terminal-emulator and terminal-view" to "Apache License 2.0. Its view, gestures, soft keyboard input and text selection, changed to draw a Rex server's terminal through libghostty-vt.",
     "OkHttp" to "Apache License 2.0.",
+    "JSch" to "BSD 3-Clause License. Copyright (c) 2002-2015 Atsuhiko Yamanaka, JCraft, Inc., with changes by Matthias Wiede and others.",
+    "Bouncy Castle" to "MIT License. Copyright (c) 2000-2026 The Legion of the Bouncy Castle Inc.",
     "Kotlin, kotlinx.coroutines and kotlinx.serialization" to "Apache License 2.0.",
     "AndroidX, Jetpack Compose and Material icons" to "Apache License 2.0.",
     "Program logos in tabs" to "Simple Icons and Iconify's logos (CC0), Lobe Icons (MIT), Lucide (ISC), and some projects' own logos under their licenses, below. Each logo belongs to its owner.",
