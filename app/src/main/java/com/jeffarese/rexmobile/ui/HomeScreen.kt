@@ -4,8 +4,12 @@ import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -19,6 +23,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -41,7 +46,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -57,6 +61,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Laptop
+import androidx.compose.material.icons.outlined.LibraryAdd
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -101,6 +106,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -108,20 +114,24 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -161,6 +171,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -172,6 +183,12 @@ private const val STALE_AFTER_MS = 4_000L
 
 /** The longest a pull to refresh waits for the hosts to be back before it names those that aren't. */
 internal const val REFRESH_MS = 6_000L
+
+/** The least time it shows that it is refreshing. */
+private const val REFRESH_SHOWN_MS = 500L
+
+/** The corners of Home's cards. */
+internal val HOME_CARD = 22.dp
 
 /** How wide Home's content grows: on a tablet, an unfolded phone or in landscape, a column in the middle. */
 private val MAX_CONTENT_WIDTH = 640.dp
@@ -220,9 +237,56 @@ fun HomeScreen(
     val prompts = remember { BoardPrompts() }
     val haptics = rememberViewHaptics()
 
+    // Going to agents only and back fades through, and comes back to where the list was.
+    val listAlpha = remember { Animatable(1f) }
+    val before = remember { intArrayOf(0, 0) }
     fun setWatchOnly(on: Boolean) {
-        watchOnly = on
+        if (on == watchOnly) return
         model.prefs.edit().putBoolean("watch_only", on).apply()
+        scope.launch {
+            listAlpha.animateTo(0f, tween(90))
+            if (on) {
+                before[0] = list.firstVisibleItemIndex
+                before[1] = list.firstVisibleItemScrollOffset
+            }
+            watchOnly = on
+            // Once the list has the other rows: scrolling the old ones would stop at their end.
+            repeat(2) { withFrameNanos {} }
+            if (on) list.scrollToItem(0) else list.scrollToItem(before[0], before[1])
+            listAlpha.animateTo(1f, tween(180))
+        }
+    }
+
+    fun openTab(conn: HostConnection, sessionId: String) {
+        val key = "${conn.id}/$sessionId"
+        if (key in addingTab) return
+        addingTab = addingTab + key
+        scope.launch {
+            val windowId = try {
+                attempt(context, conn, "open a tab") { conn.newWindow(sessionId) }
+            } finally {
+                addingTab = addingTab - key
+            }
+            if (windowId != null) onOpen(Target(conn.id, sessionId, windowId, null))
+        }
+    }
+    val drag = remember { DragToAdd() }
+    fun dropped(on: Drop) {
+        haptics.confirm()
+        when (on) {
+            is Drop.Tab -> model.connection(on.hostId)?.let { openTab(it, on.sessionId) }
+            is Drop.Session -> model.connection(on.hostId)?.let { conn ->
+                scope.launch {
+                    val id = attempt(context, conn, "start a session") { conn.newSession(null) } ?: return@launch
+                    // Its first tab follows in an event of its own. Without one in time the session is there on Home all the same.
+                    val first = withTimeoutOrNull(REFRESH_MS) {
+                        conn.state.mapNotNull { s -> s.views[id]?.windows?.firstOrNull { it.terminalBlocks.isNotEmpty() } }.first()
+                    }
+                    if (first != null) onOpen(first.listTarget(conn.id, id, conn.state.value.blocks))
+                }
+            }
+            Drop.Cancel -> Unit
+        }
     }
 
     fun clear(entries: List<BoardEntry>) {
@@ -283,8 +347,9 @@ fun HomeScreen(
 
     val acpMachines = rememberAcpMachines(hosts, refreshing)
     val stale = rememberStaleHosts(hosts)
-    val allAgents = remember(hosts) { agentBoard(hosts.map { (c, st) -> c.config to st }) }
-        .filterNot { cleared[it.key]?.hides(it) == true }
+    val allAgents = remember(hosts, watchOnly) { agentBoard(hosts.map { (c, st) -> c.config to st }, withSeen = watchOnly) }
+        // Among agents already seen, a cleared one is just one more of those.
+        .mapNotNull { e -> if (cleared[e.key]?.hides(e) != true) e else if (watchOnly) e.copy(unseen = false) else null }
     val words = remember(query) { searchWords(query) }
     val focused = words.isNotEmpty() || statusFilter != null
     val matches = remember(hosts, words) {
@@ -336,8 +401,12 @@ fun HomeScreen(
             onRefresh = {
                 refreshing = true
                 scope.launch {
+                    // Hosts that answer at once would end it before the indicator saw it begin, and leave that hanging there.
+                    val turn = launch { delay(REFRESH_SHOWN_MS) }
                     val away = refreshHosts(model.connections.value)
+                    turn.join()
                     refreshing = false
+                    pullState.animateToHidden()
                     if (away.isNotEmpty()) {
                         Toast.makeText(context, "Still away: ${away.joinToString(", ")}", Toast.LENGTH_SHORT).show()
                     }
@@ -355,7 +424,7 @@ fun HomeScreen(
         ) {
             LazyColumn(
                 state = list,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = listAlpha.value },
                 // The end clears the bottom bar, and the keyboard when search has it up.
                 contentPadding = PaddingValues(
                     start = side, end = side,
@@ -393,29 +462,35 @@ fun HomeScreen(
                     }
                 }
                 val multiHost = hosts.size > 1
-                val effectiveGrouping = if (focused) HomeGrouping.SPACES else grouping
+                // Agents only is a list of what they are up to, whichever session they are in.
+                val effectiveGrouping = when {
+                    focused -> HomeGrouping.SPACES
+                    watchOnly && grouping == HomeGrouping.SPACES -> HomeGrouping.STATUS
+                    else -> grouping
+                }
 
                 if (hosts.isEmpty()) item("empty") { EmptyState(onHosts) }
 
                 when (effectiveGrouping) {
                     HomeGrouping.SPACES -> {
                         if (board.isNotEmpty()) {
-                            board.groupBy { it.group }.toSortedMap().forEach { (group, entries) ->
-                                val clearable = group == BoardGroup.FAILED || group == BoardGroup.DONE
+                            boardSections(board, watchOnly).forEach { (group, entries) ->
+                                val clearables = entries.filter { it.clearable }
                                 item("board-${group.name}") {
-                                    BoardHeader(group, entries.size, onClear = if (clearable) ({ clear(entries) }) else null, Modifier.animateItem())
+                                    BoardHeader(group, entries.size, onClear = if (clearables.isNotEmpty()) ({ clear(clearables) }) else null, Modifier.animateItem())
                                 }
                                 itemsIndexed(entries, key = { _, e -> "agent-${e.key}" }) { i, e ->
                                     val entryStale = e.hostId in stale
                                     AgentCard(
                                         e, multiHost, now, first = i == 0, last = i == entries.lastIndex, onOpen,
-                                        onClear = if (clearable) ({ clear(listOf(e)) }) else null,
+                                        onClear = if (e.clearable) ({ clear(listOf(e)) }) else null,
                                         prompt = if (e.hostId in online) prompts.promptOf(e) else null,
                                         answering = prompts.answering[e.key],
                                         onAnswer = { p, o -> answer(e, p, o) },
                                         live = !entryStale,
                                         showSpace = showSpaces,
                                         showPath = showPaths,
+                                        card = Modifier.dropSpot(drag, "agent-${e.key}", dropFor(e, online)),
                                         modifier = Modifier.animateItem().dimmed(entryStale),
                                     )
                                 }
@@ -449,7 +524,10 @@ fun HomeScreen(
                             val allRemaining = sessions.flatMap { (s, ws) -> ws.map { s.sessionId to it } }
                             val hideEmptyHost = !showSpaces && watchOnly && state.sessions.isNotEmpty() && allRemaining.isEmpty()
                             if (hideEmptyHost) return@forEach
-                            item("host-${conn.id}") { HostHeader(conn, state, isStale) }
+                            item("host-${conn.id}") {
+                                val drop = Drop.Session(conn.id, conn.config.label).takeIf { conn.id in online }
+                                HostHeader(conn, state, isStale, Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp).dropSpot(drag, "host-${conn.id}", drop))
+                            }
                             if (state.sessions.isEmpty()) {
                                 item("host-status-${conn.id}") { HostStatusCard(conn, state) }
                             } else if (!showSpaces) {
@@ -467,6 +545,7 @@ fun HomeScreen(
                                     val key = "${conn.id}/${s.sessionId}"
                                     val isCollapsed = key in collapsed
                                     val allOnBoard = windows.isEmpty() && view?.windows.orEmpty().any { w -> (conn.id to w.windowId) in onBoard }
+                                    val drop = Drop.Tab(conn.id, s.sessionId, view?.label ?: s.label).takeIf { conn.id in online }
                                     item("session-$key") {
                                         SessionHeader(
                                             label = view?.label ?: s.label,
@@ -475,20 +554,8 @@ fun HomeScreen(
                                             onBoard = allOnBoard,
                                             adding = key in addingTab,
                                             onToggle = { collapsed = if (key in collapsed) collapsed - key else collapsed + key },
-                                            onAdd = {
-                                                if (key !in addingTab) {
-                                                    addingTab = addingTab + key
-                                                    scope.launch {
-                                                        val wid = try {
-                                                            attempt(context, conn, "open a tab") { conn.newWindow(s.sessionId) }
-                                                        } finally {
-                                                            addingTab = addingTab - key
-                                                        }
-                                                        if (wid != null) onOpen(Target(conn.id, s.sessionId, wid, null))
-                                                    }
-                                                }
-                                            },
-                                            modifier = Modifier.dimmed(isStale),
+                                            onAdd = { openTab(conn, s.sessionId) },
+                                            modifier = Modifier.dimmed(isStale).dropSpot(drag, "session-$key", drop, frame = "windows-$key"),
                                         )
                                     }
                                     item("windows-$key") {
@@ -497,7 +564,7 @@ fun HomeScreen(
                                             modifier = Modifier.dimmed(isStale),
                                         ) {
                                             if (windows.isEmpty()) EmptySession(loaded = view != null)
-                                            else WindowGroup(conn, s.sessionId, windows, state.blocks, live = !isStale, showPath = showPaths, onOpen = onOpen)
+                                            else WindowGroup(conn, s.sessionId, windows, state.blocks, live = !isStale, showPath = showPaths, onOpen = onOpen, card = Modifier.dropSpot(drag, "windows-$key", drop))
                                         }
                                     }
                                 }
@@ -507,22 +574,23 @@ fun HomeScreen(
 
                     HomeGrouping.STATUS -> {
                         if (board.isNotEmpty()) {
-                            board.groupBy { it.group }.toSortedMap().forEach { (group, entries) ->
-                                val clearable = group == BoardGroup.FAILED || group == BoardGroup.DONE
+                            boardSections(board, watchOnly).forEach { (group, entries) ->
+                                val clearables = entries.filter { it.clearable }
                                 item("board-${group.name}") {
-                                    BoardHeader(group, entries.size, onClear = if (clearable) ({ clear(entries) }) else null, Modifier.animateItem())
+                                    BoardHeader(group, entries.size, onClear = if (clearables.isNotEmpty()) ({ clear(clearables) }) else null, Modifier.animateItem())
                                 }
                                 itemsIndexed(entries, key = { _, e -> "agent-${e.key}" }) { i, e ->
                                     val entryStale = e.hostId in stale
                                     AgentCard(
                                         e, multiHost, now, first = i == 0, last = i == entries.lastIndex, onOpen,
-                                        onClear = if (clearable) ({ clear(listOf(e)) }) else null,
+                                        onClear = if (e.clearable) ({ clear(listOf(e)) }) else null,
                                         prompt = if (e.hostId in online) prompts.promptOf(e) else null,
                                         answering = prompts.answering[e.key],
                                         onAnswer = { p, o -> answer(e, p, o) },
                                         live = !entryStale,
                                         showSpace = showSpaces,
                                         showPath = showPaths,
+                                        card = Modifier.dropSpot(drag, "agent-${e.key}", dropFor(e, online)),
                                         modifier = Modifier.animateItem().dimmed(entryStale),
                                     )
                                 }
@@ -560,16 +628,16 @@ fun HomeScreen(
                                     val last = idx == mg.items.lastIndex
                                     if (entry.boardEntry != null) {
                                         val be = entry.boardEntry
-                                        val clearable = be.group == BoardGroup.FAILED || be.group == BoardGroup.DONE
                                         AgentCard(
                                             be, showHost = false, now = now, first = first, last = last, onOpen = onOpen,
-                                            onClear = if (clearable) ({ clear(listOf(be)) }) else null,
+                                            onClear = if (be.clearable) ({ clear(listOf(be)) }) else null,
                                             prompt = if (be.hostId in online) prompts.promptOf(be) else null,
                                             answering = prompts.answering[be.key],
                                             onAnswer = { p, o -> answer(be, p, o) },
                                             live = !mg.stale,
                                             showSpace = showSpaces,
                                             showPath = showPaths,
+                                            card = Modifier.dropSpot(drag, "agent-${be.key}", dropFor(be, online)),
                                             modifier = Modifier.animateItem().dimmed(mg.stale),
                                         )
                                     } else {
@@ -590,16 +658,16 @@ fun HomeScreen(
                                 val last = idx == allFlat.lastIndex
                                 if (entry.boardEntry != null) {
                                     val be = entry.boardEntry
-                                    val clearable = be.group == BoardGroup.FAILED || be.group == BoardGroup.DONE
                                     AgentCard(
                                         be, showHost = multiHost, now = now, first = first, last = last, onOpen = onOpen,
-                                        onClear = if (clearable) ({ clear(listOf(be)) }) else null,
+                                        onClear = if (be.clearable) ({ clear(listOf(be)) }) else null,
                                         prompt = if (be.hostId in online) prompts.promptOf(be) else null,
                                         answering = prompts.answering[be.key],
                                         onAnswer = { p, o -> answer(be, p, o) },
                                         live = !entry.stale,
                                         showSpace = showSpaces,
                                         showPath = showPaths,
+                                        card = Modifier.dropSpot(drag, "agent-${be.key}", dropFor(be, online)),
                                         modifier = Modifier.animateItem().dimmed(entry.stale),
                                     )
                                 } else {
@@ -616,14 +684,33 @@ fun HomeScreen(
             }
         }
 
-        Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(Rex.bg.copy(alpha = .92f)))
+        // The list scrolls under the status bar and the bottom bar, and fades out on its way under both.
+        val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        Box(
+            Modifier.fillMaxWidth().height(top + 18.dp).background(
+                Brush.verticalGradient(0f to Rex.bg, (top / (top + 18.dp)) * 0.8f to Rex.bg.copy(alpha = 0.94f), 1f to Rex.bg.copy(alpha = 0f)),
+            ),
+        )
+        val foot = WindowInsets.navigationBars.union(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(foot + 104.dp)
+                .background(Brush.verticalGradient(0f to Rex.bg.copy(alpha = 0f), 0.42f to Rex.bg.copy(alpha = 0.95f), 0.62f to Rex.bg)),
+        )
+        DragToAddEffects(drag, list, top = with(LocalDensity.current) { top.toPx() })
+        DragToAddLayer(drag)
+        // Where the "+" makes a new session: on the host last used, or else the first that can.
+        val newSessionOn = remember(hosts) {
+            val able = hosts.map { it.first }.filter { it.id in online }
+            val last = model.recentPanes.firstOrNull()?.hostId
+            able.firstOrNull { it.id == last } ?: able.firstOrNull()
+        }
 
         val viewCustomized = grouping != HomeGrouping.SPACES || !showSpaces || !showPaths
         BottomBar(
             watchOnly = watchOnly,
             viewCustomized = viewCustomized,
             searching = searching,
-            hasUnseen = allAgents.any { it.group != BoardGroup.WORKING },
+            hasUnseen = allAgents.any { it.group == BoardGroup.NEEDS_YOU || (it.unseen && it.group != BoardGroup.WORKING) },
             updatePending = updatePending(model.updater),
             onSettings = onSettings,
             onView = { viewSheet = true },
@@ -636,6 +723,9 @@ fun HomeScreen(
                 } else query = ""
             },
             onAdd = { launcherSheet = true },
+            drag = drag,
+            newSession = newSessionOn?.let { Drop.Session(it.id, it.config.label) },
+            onDrop = ::dropped,
             modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = MAX_CONTENT_WIDTH),
         )
 
@@ -672,6 +762,10 @@ fun HomeScreen(
         )
     }
 }
+
+/** A "+" dropped on an agent's card opens a tab beside it, in its session. */
+private fun dropFor(e: BoardEntry, online: Set<String>): Drop? =
+    Drop.Tab(e.hostId, e.sessionId, e.sessionLabel ?: "this session").takeIf { e.hostId in online }
 
 /** A card cleared from the board, and the results it showed, so that a newer one shows again. */
 private class Cleared(val hostId: String, val blockId: String, val statuses: List<ProgramStatus>) {
@@ -782,8 +876,13 @@ internal data class BoardEntry(
     val blockId: String,
     val meta: BlockMeta,
     val group: BoardGroup,
+    /** Something the user hasn't looked at yet. */
+    val unseen: Boolean = meta.unseen,
 ) {
     val key get() = "$hostId/$blockId"
+
+    /** Finished one way or the other and not looked at yet, so there is something to clear. */
+    val clearable get() = unseen && (group == BoardGroup.FAILED || group == BoardGroup.DONE)
 }
 
 /**
@@ -792,8 +891,11 @@ internal data class BoardEntry(
  * notification with no status counts as needing you. Within a group the order is stable, so cards don't
  * reshuffle each time a working agent reports progress: needs you by longest waiting, done and failed by
  * newest, working by name.
+ *
+ * [withSeen] keeps the finished and failed ones the user has seen too, and agents doing nothing: everything running an
+ * agent, for looking back at what they did.
  */
-internal fun agentBoard(hosts: List<Pair<HostConfig, HostState>>): List<BoardEntry> = hosts.flatMap { (host, st) ->
+internal fun agentBoard(hosts: List<Pair<HostConfig, HostState>>, withSeen: Boolean = false): List<BoardEntry> = hosts.flatMap { (host, st) ->
     st.views.values.flatMap { v ->
         v.windows.orEmpty().flatMap { w ->
             w.blocks.mapNotNull { b ->
@@ -802,7 +904,11 @@ internal fun agentBoard(hosts: List<Pair<HostConfig, HostState>>): List<BoardEnt
                 val group = when {
                     state == "blocked" -> BoardGroup.NEEDS_YOU
                     state == "working" -> BoardGroup.WORKING
-                    !m.unseen -> null
+                    !m.unseen -> when {
+                        !withSeen || m.statuses.isEmpty() -> null
+                        state == "error" -> BoardGroup.FAILED
+                        else -> BoardGroup.DONE
+                    }
                     state == "error" -> BoardGroup.FAILED
                     state == "done" -> BoardGroup.DONE
                     else -> BoardGroup.NEEDS_YOU
@@ -821,6 +927,10 @@ internal fun agentBoard(hosts: List<Pair<HostConfig, HostState>>): List<BoardEnt
         }
     }.thenBy { it.blockId },
 )
+
+/** The board as Home's sections. While it shows seen agents too, what is done goes last: that list only grows. */
+internal fun boardSections(board: List<BoardEntry>, withSeen: Boolean): List<Pair<BoardGroup, List<BoardEntry>>> =
+    board.groupBy { it.group }.toList().sortedBy { (g, _) -> if (withSeen && g == BoardGroup.DONE) BoardGroup.entries.size else g.ordinal }
 
 /** How long ago [updatedAt] (RFC 3339, the server's clock) was, as "now", "4m", "2h" or "3d"; null if it can't be read. */
 internal fun since(updatedAt: String?, now: Long): String? {
@@ -921,6 +1031,7 @@ private fun AgentCard(
     live: Boolean = true,
     showSpace: Boolean = true,
     showPath: Boolean = true,
+    card: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
     val status = e.meta.status
@@ -928,13 +1039,13 @@ private fun AgentCard(
     val title = blockTitle(e.meta)
     val detail = agentDetail(e.meta, title)
     val shape = RoundedCornerShape(
-        topStart = if (first) 18.dp else 0.dp, topEnd = if (first) 18.dp else 0.dp,
-        bottomStart = if (last) 18.dp else 0.dp, bottomEnd = if (last) 18.dp else 0.dp,
+        topStart = if (first) HOME_CARD else 0.dp, topEnd = if (first) HOME_CARD else 0.dp,
+        bottomStart = if (last) HOME_CARD else 0.dp, bottomEnd = if (last) HOME_CARD else 0.dp,
     )
     // Space under the group's box, before the next group's name.
     SwipeToClear(onClear, modifier.padding(start = 16.dp, end = 16.dp, bottom = if (last) 4.dp else 0.dp)) {
         Column(
-            Modifier.fillMaxWidth()
+            card.fillMaxWidth()
                 .clip(shape).background(Rex.surface)
                 .testTag("agent:${e.blockId}")
                 .clickable { onOpen(Target(e.hostId, e.sessionId, e.window.windowId, e.blockId)) }
@@ -943,14 +1054,15 @@ private fun AgentCard(
                     if (onClear != null) customActions = listOf(CustomAccessibilityAction("Clear") { onClear(); true })
                 },
         ) {
-            if (!first) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp))
+            if (!first) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 52.dp, end = 14.dp))
             Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     // The group's colour as a dot on the icon's corner, ringed in the card's colour so it sits apart. It
                     // has nothing to say to a screen reader: the card's state says the group.
                     Box {
                         ProgramIcon(programOf(e.meta), size = 26.dp)
-                        Box(
+                        // One already looked at is left without: what still has a dot is what's new.
+                        if (e.unseen || e.group == BoardGroup.NEEDS_YOU || e.group == BoardGroup.WORKING) Box(
                             Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp).size(11.dp)
                                 .background(Rex.surface, CircleShape).padding(2.dp).background(color, CircleShape),
                         )
@@ -1130,10 +1242,10 @@ private fun kindText(s: ProgramStatus?): String? = when (s?.state) {
 }
 
 @Composable
-private fun HostHeader(conn: HostConnection, state: HostState, stale: Boolean) {
+private fun HostHeader(conn: HostConnection, state: HostState, stale: Boolean, modifier: Modifier = Modifier.padding(top = 12.dp, start = 16.dp, end = 16.dp)) {
     var menu by remember { mutableStateOf(false) }
     var newSession by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 16.dp)) {
+    Column(modifier.fillMaxWidth().padding(start = 4.dp, top = 2.dp, bottom = 2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 if (conn.config.icon == "desktop" || conn.config.icon == "studio") Icons.Outlined.Computer else Icons.Outlined.Laptop,
@@ -1373,6 +1485,7 @@ private fun WindowGroup(
     metas: Map<String, BlockMeta>,
     live: Boolean,
     showPath: Boolean = true,
+    card: Modifier = Modifier,
     onOpen: (Target) -> Unit,
 ) {
     if (windows.isEmpty()) return
@@ -1382,8 +1495,8 @@ private fun WindowGroup(
     // Tabs asked to close: they stay, faded, until the host's event removes them.
     var closing by remember { mutableStateOf(setOf<String>()) }
     Column(
-        Modifier.padding(horizontal = 16.dp, vertical = 2.dp).fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp)).background(Rex.surface).animateContentSize(),
+        Modifier.padding(horizontal = 16.dp, vertical = 2.dp).then(card).fillMaxWidth()
+            .clip(RoundedCornerShape(HOME_CARD)).background(Rex.surface).animateContentSize(),
     ) {
         windows.forEachIndexed { i, w ->
             var menu by remember { mutableStateOf(false) }
@@ -1402,7 +1515,7 @@ private fun WindowGroup(
                     DropdownMenuItem(text = { Text("Close tab", color = Rex.error) }, onClick = { menu = false; confirmClose = w })
                 }
             }
-            if (i < windows.lastIndex) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
+            if (i < windows.lastIndex) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp, end = 14.dp))
         }
     }
     confirmClose?.let { w ->
@@ -1615,7 +1728,7 @@ private fun animationsOff(context: Context) =
 @Composable
 private fun EmptyState(onHosts: () -> Unit) {
     Column(
-        Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Rex.surface).padding(20.dp),
+        Modifier.padding(16.dp).fillMaxWidth().clip(RoundedCornerShape(HOME_CARD)).background(Rex.surface).padding(20.dp),
     ) {
         Text("Connect to a Rex server", style = MaterialTheme.typography.titleMedium, color = Rex.text)
         Spacer(Modifier.height(6.dp))
@@ -1628,6 +1741,11 @@ private fun EmptyState(onHosts: () -> Unit) {
     }
 }
 
+/**
+ * Settings at one end; search, the view, agents only and "+" at the other. While "+" is dragged onto a session the
+ * bar steps aside: Settings turns into a place for a new session, "+" into one to call it off, and between them it
+ * says what letting go would do.
+ */
 @Composable
 private fun BottomBar(
     watchOnly: Boolean,
@@ -1640,46 +1758,104 @@ private fun BottomBar(
     onWatch: () -> Unit,
     onSearch: () -> Unit,
     onAdd: () -> Unit,
+    drag: DragToAdd,
+    newSession: Drop.Session?,
+    onDrop: (Drop) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val dragging = drag.active
+    val rest by animateFloatAsState(if (dragging) 0f else 1f, tween(140), label = "bar")
+    Box(
+        // Rides above the keyboard while search has it up.
+        modifier.fillMaxWidth().navigationBarsPadding().imePadding().onGloballyPositioned { drag.bar = it }
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            Modifier.clip(RoundedCornerShape(50)).background(Rex.surfaceHigh.copy(alpha = 0.96f))
-                .border(0.5.dp, Rex.divider, RoundedCornerShape(50)).padding(horizontal = 6.dp),
-        ) {
-            Box {
-                IconButton(onClick = onSettings) { Icon(Icons.Outlined.Settings, "Settings", tint = Rex.text) }
-                if (updatePending) Box(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 9.dp).size(8.dp).clip(CircleShape).background(Rex.accent))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val onNew = dragging && drag.over == newSession && newSession != null
+            BarDisc(
+                fill = if (onNew) Rex.accent else Rex.surfaceHigh,
+                modifier = Modifier.dropSpot(drag, "new-session", newSession.takeIf { dragging }, inBar = true)
+                    .graphicsLayer { if (dragging && newSession == null) alpha = rest },
+                onClick = onSettings,
+            ) {
+                if (dragging && newSession != null) Icon(Icons.Outlined.LibraryAdd, null, tint = if (onNew) Rex.onAccent else Rex.text)
+                else Icon(Icons.Outlined.Settings, "Settings", tint = Rex.text)
+                if (updatePending && !dragging) BarDot(Rex.accent)
             }
-            Box {
-                IconButton(onClick = onView) {
-                    Icon(Icons.Outlined.Tune, "Configure home view", tint = if (viewCustomized) Rex.accent else Rex.text)
+            Spacer(Modifier.weight(1f))
+            Row(Modifier.graphicsLayer { alpha = rest }, verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    Modifier.clip(CircleShape).background(Rex.surfaceHigh.copy(alpha = 0.96f)).border(0.5.dp, Rex.divider, CircleShape)
+                        .padding(horizontal = 2.dp),
+                ) {
+                    Box {
+                        IconButton(onClick = onSearch) {
+                            Icon(if (searching) Icons.Outlined.Close else Icons.Outlined.Search, "Search", tint = if (searching) Rex.accent else Rex.text)
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = onView) {
+                            Icon(Icons.Outlined.Tune, "Configure home view", tint = if (viewCustomized) Rex.accent else Rex.text)
+                        }
+                        if (viewCustomized) BarDot(Rex.accent)
+                    }
                 }
-                if (viewCustomized) Box(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 9.dp).size(7.dp).clip(CircleShape).background(Rex.accent))
+                Spacer(Modifier.width(10.dp))
+                val eye by animateColorAsState(if (watchOnly) Rex.accent else Rex.surfaceHigh, tween(160), label = "eye")
+                BarDisc(fill = eye, onClick = onWatch) {
+                    Icon(
+                        Icons.Outlined.Visibility, if (watchOnly) "Show all tabs" else "Show agents only",
+                        tint = if (watchOnly) Rex.onAccent else Rex.text,
+                    )
+                    // The list itself shows what is new while it is on.
+                    if (hasUnseen && !watchOnly) BarDot(Rex.unseen)
+                }
             }
-            Box {
-                IconButton(onClick = onWatch) {
-                    Icon(Icons.Outlined.Visibility, if (watchOnly) "Show all tabs" else "Show agents only", tint = if (watchOnly) Rex.accent else Rex.text)
-                }
-                if (hasUnseen) Box(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 9.dp).size(8.dp).clip(CircleShape).background(Rex.unseen))
+            Spacer(Modifier.width(10.dp))
+            val cancel = dragging && drag.over == Drop.Cancel
+            val add by animateColorAsState(if (!dragging) Rex.accent else if (cancel) Rex.error else Rex.surfaceHigh, tween(140), label = "add")
+            Box(
+                Modifier.size(52.dp).shadow(if (dragging) 0.dp else 8.dp, CircleShape).clip(CircleShape).background(add)
+                    .dropSpot(drag, "cancel", Drop.Cancel.takeIf { dragging }, inBar = true)
+                    .clickable(onClick = onAdd).dragsToAdd(drag, onDrop),
+                contentAlignment = Alignment.Center,
+            ) {
+                val turn by animateFloatAsState(if (dragging) 45f else 0f, spring(0.7f, Spring.StiffnessMedium), label = "turn")
+                Icon(
+                    Icons.Outlined.Add, "New terminal or agent",
+                    tint = if (!dragging) Rex.onAccent else if (cancel) Rex.bg else Rex.text, modifier = Modifier.size(26.dp).rotate(turn),
+                )
             }
         }
-        Spacer(Modifier.weight(1f))
-        Box(
-            Modifier.size(48.dp).clip(CircleShape).background(if (searching) Rex.accent else Rex.surfaceHigh.copy(alpha = 0.96f))
-                .border(0.5.dp, Rex.divider, CircleShape).clickable(onClick = onSearch),
-            contentAlignment = Alignment.Center,
-        ) { Icon(if (searching) Icons.Outlined.Close else Icons.Outlined.Search, "Search", tint = if (searching) Rex.onAccent else Rex.text) }
-        Spacer(Modifier.width(10.dp))
-        Box(
-            Modifier.size(52.dp).shadow(8.dp, CircleShape).clip(CircleShape).background(Rex.accent)
-                .clickable(onClick = onAdd),
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Outlined.Add, "New terminal or agent", tint = Rex.onAccent, modifier = Modifier.size(26.dp)) }
+        if (dragging) Text(
+            when (val on = drag.over) {
+                is Drop.Tab -> "New tab in ${on.session}"
+                is Drop.Session -> "New session on ${on.host}"
+                Drop.Cancel -> "Cancel"
+                null -> "Drop on a session"
+            },
+            color = if (drag.over is Drop.Tab || drag.over is Drop.Session) Rex.text else Rex.textDim,
+            fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 62.dp).semantics { liveRegion = LiveRegionMode.Polite },
+        )
     }
+}
+
+/** One round button of the bottom bar. */
+@Composable
+private fun BarDisc(fill: Color, modifier: Modifier = Modifier, onClick: () -> Unit, content: @Composable BoxScope.() -> Unit) {
+    Box(
+        modifier.size(48.dp).clip(CircleShape).background(fill.copy(alpha = 0.96f)).border(0.5.dp, Rex.divider, CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center, content = content,
+    )
+}
+
+/** A dot at the top right of a bar button: something new behind it. */
+@Composable
+private fun BoxScope.BarDot(color: Color) {
+    Box(Modifier.align(Alignment.TopEnd).padding(top = 9.dp, end = 9.dp).size(8.dp).clip(CircleShape).background(color))
 }
 
 private data class FlatHomeItem(
@@ -1870,14 +2046,14 @@ private fun MixedWindowGroup(
     if (items.isEmpty()) return
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 2.dp).fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp)).background(Rex.surface),
+            .clip(RoundedCornerShape(HOME_CARD)).background(Rex.surface),
     ) {
         items.forEachIndexed { i, (sid, w) ->
             WindowRow(
                 w, metas, live = live, closing = false, showPath = showPath,
                 modifier = Modifier.clickable { onOpen(w.listTarget(conn.id, sid, metas)) },
             )
-            if (i < items.lastIndex) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
+            if (i < items.lastIndex) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp, end = 14.dp))
         }
     }
 }
@@ -1892,7 +2068,7 @@ private fun FlatItemsCard(
 ) {
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 2.dp).fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp)).background(Rex.surface),
+            .clip(RoundedCornerShape(HOME_CARD)).background(Rex.surface),
     ) {
         items.forEachIndexed { i, item ->
             val source = listOfNotNull(
@@ -1904,7 +2080,7 @@ private fun FlatItemsCard(
                 showPath = showPath, extraSource = source,
                 modifier = Modifier.dimmed(item.stale).clickable { onOpen(item.window.listTarget(item.hostId, item.sessionId, item.metas)) },
             )
-            if (i < items.lastIndex) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
+            if (i < items.lastIndex) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp, end = 14.dp))
         }
     }
 }
@@ -1921,8 +2097,8 @@ private fun FlatItemRowCard(
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(
-        topStart = if (first) 18.dp else 0.dp, topEnd = if (first) 18.dp else 0.dp,
-        bottomStart = if (last) 18.dp else 0.dp, bottomEnd = if (last) 18.dp else 0.dp,
+        topStart = if (first) HOME_CARD else 0.dp, topEnd = if (first) HOME_CARD else 0.dp,
+        bottomStart = if (last) HOME_CARD else 0.dp, bottomEnd = if (last) HOME_CARD else 0.dp,
     )
     val source = listOfNotNull(
         item.machineLabel.takeIf { showHost },
@@ -1932,7 +2108,7 @@ private fun FlatItemRowCard(
         modifier.padding(start = 16.dp, end = 16.dp, bottom = if (last) 4.dp else 0.dp)
             .fillMaxWidth().clip(shape).background(Rex.surface),
     ) {
-        if (!first) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp))
+        if (!first) HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 60.dp, end = 14.dp))
         WindowRow(
             item.window, item.metas, live = !item.stale, closing = false,
             showPath = showPath, extraSource = source,
@@ -1945,7 +2121,7 @@ private fun FlatItemRowCard(
 private fun QuietAgentsCard(watchOnly: Boolean, onLaunch: () -> Unit, onShowAll: () -> Unit) {
     Column(
         Modifier.padding(horizontal = 16.dp, vertical = 10.dp).fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp)).background(Rex.surface).padding(18.dp),
+            .clip(RoundedCornerShape(HOME_CARD)).background(Rex.surface).padding(18.dp),
     ) {
         Text("All quiet", color = Rex.text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
         Spacer(Modifier.height(4.dp))

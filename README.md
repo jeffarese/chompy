@@ -112,6 +112,14 @@ Turn on **ACP for agents** in the **+** launcher to start chats from a folder. S
 
 Run the optional mock bridge test with Node 24 on the path and `HERDR_ACP_ROOT` pointing to a Herdr ACP checkout. Run `./gradlew :app:testDebugUnitTest --tests '*AcpClientTest.realBridgeOverStdio'` and `node --test app/src/test/acp/*.test.mjs` from the repository root.
 
+## Getting around
+
+- **Drag the +** on Home onto a session to open a tab in it, onto a host's name or the bar's left button for a new session, or onto × to call it off. The list scrolls when you hold near its edge. A tap still opens the launcher.
+- **The eye** on Home shows only agents: everything that runs one, with what is done last. Tap it again for all sessions.
+- **Pinch in** on a terminal, or tap the grid in its header, to see the session's tabs as pictures. Swipe sideways for the other sessions. A smaller pinch still changes the text size.
+- **Swipe a terminal sideways** for the next pane. A long pull past the last pane adds one.
+- **Swipe up on the key bar**, or tap the arrows in the message box, for a taller box over the terminal. Sending, Back or a swipe down makes it small again and keeps an unsent draft.
+
 ## Terminal shortcuts
 
 Use **Model** and **Effort** before the first message, then find them in **More keys**. Supported Codex, Claude Code, OpenCode and Gemini CLI menus open as native pickers. Choose **Use terminal** for manual control.

@@ -345,6 +345,9 @@ class AppModel(
         return t
     }
 
+    /** The terminal for [pane] if it is already open, without opening or resuming it. */
+    internal fun openTerminal(pane: PaneId): RemoteTerminal? = terminals[pane]
+
     /**
      * Start streaming a block that may be looked at next, such as the tab beside the one on screen,
      * so it shows at once. One already streaming is left where it is in the recent order, and none

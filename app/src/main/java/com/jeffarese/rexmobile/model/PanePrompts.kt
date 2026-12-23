@@ -14,6 +14,7 @@ import com.jeffarese.rexmobile.terminal.RemoteTerminal
 import com.jeffarese.rexmobile.terminal.ScreenInfo
 import com.jeffarese.rexmobile.terminal.ScreenPrompt
 import com.jeffarese.rexmobile.terminal.ScreenReader
+import com.jeffarese.rexmobile.terminal.emulator.TerminalEmulator
 import com.jeffarese.rexmobile.terminal.emulator.TerminalSession
 import com.jeffarese.rexmobile.terminal.emulator.TerminalSessionClient
 import kotlinx.coroutines.CancellationException
@@ -63,6 +64,9 @@ data class PanePrompt(
  * the keys the terminal's cards press, and no sooner than Claude takes them.
  */
 class PanePrompts {
+    /** A pane's screen, as the escape sequences that redraw it at [cols] by [rows]. */
+    internal class CapturedScreen(val vt: String, val cols: Int, val rows: Int)
+
     /** How an [answer] went. */
     enum class Answer {
         /** Pressed, and the prompt has gone from the screen. */
@@ -129,12 +133,17 @@ class PanePrompts {
 
     /** The pane's screen as its terminal would read it; null if it can't be read. */
     private suspend fun screen(host: HostConnection, sessionId: String, blockId: String): ScreenInfo? = quietly {
+        val captured = capture(host, sessionId, blockId) ?: return@quietly null
+        withContext(Dispatchers.Default) { screenOf(captured.vt, captured.cols, captured.rows) }
+    }
+
+    /** The pane's screen as its host has it now, without opening a stream; null when it has no size. Throws when it can't be read. */
+    internal suspend fun capture(host: HostConnection, sessionId: String, blockId: String): CapturedScreen? {
         val size = host.blockMethod(sessionId, blockId, "size", timeoutMs = CALL_MS) as? JsonObject
         val columns = size?.int("columns")
         val rows = size?.int("rows")
-        if (columns == null || rows == null || columns <= 0 || rows <= 0) return@quietly null
-        val vt = redraw(host, sessionId, blockId, columns, rows)
-        withContext(Dispatchers.Default) { screenOf(vt, columns, rows) }
+        if (columns == null || rows == null || columns <= 0 || rows <= 0) return null
+        return CapturedScreen(redraw(host, sessionId, blockId, columns, rows), columns, rows)
     }
 
     /**
@@ -235,7 +244,10 @@ class PanePrompts {
         }
 
         /** [vt], a pane's redraw, as an emulator [columns] by [rows] reads it. */
-        internal fun screenOf(vt: String, columns: Int, rows: Int): ScreenInfo {
+        internal fun screenOf(vt: String, columns: Int, rows: Int): ScreenInfo = withScreen(vt, columns, rows) { ScreenReader.read(it) }
+
+        /** [use]s a terminal nobody sees, holding the screen [vt] redraws. It is gone once [use] returns. */
+        internal fun <T> withScreen(vt: String, columns: Int, rows: Int, use: (TerminalEmulator) -> T): T {
             // Nothing here goes back to the pane, such as the emulator's answers to queries in the redraw.
             val session = TerminalSession(HISTORY_ROWS, Unseen, object : TerminalSession.RemoteInput {
                 override fun write(data: ByteArray, offset: Int, count: Int) = Unit
@@ -245,7 +257,7 @@ class PanePrompts {
                 session.setRemoteSize(columns, rows)
                 val bytes = vt.toByteArray()
                 session.feed(bytes, bytes.size)
-                return ScreenReader.read(session.emulator)
+                return use(session.emulator)
             } finally {
                 session.release()
             }

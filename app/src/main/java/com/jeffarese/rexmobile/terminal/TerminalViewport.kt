@@ -9,6 +9,8 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.view.VelocityTracker
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
@@ -16,6 +18,7 @@ import com.jeffarese.rexmobile.terminal.emulator.Keys
 import com.jeffarese.rexmobile.terminal.emulator.TerminalSession
 import com.jeffarese.rexmobile.terminal.view.TerminalView
 import com.jeffarese.rexmobile.terminal.view.TerminalViewClient
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -76,6 +79,18 @@ class TerminalViewport(context: Context, typeface: Typeface) : FrameLayout(conte
      */
     var onRemoteKey: ((RemoteKey) -> Unit)? = null
 
+    /**
+     * One finger dragged sideways, which means nothing to a terminal: how far it is from where it went down, in pixels.
+     * Null leaves such drags alone. Off while text is selected or the grid is zoomed, where a drag has another meaning.
+     */
+    var onSideDrag: ((dx: Float) -> Unit)? = null
+
+    /** The end of a side drag, with its speed in pixels a second. [cancelled] when the system or a second finger took it over. */
+    var onSideDragEnd: (dx: Float, velocity: Float, cancelled: Boolean) -> Unit = { _, _, _ -> }
+
+    /** Two fingers squeezed well together: past what resizing the text needs, or with a fitted grid already whole on screen. */
+    var onSqueeze: (() -> Unit)? = null
+
     /** Rows scrolled up into history, 0 at the live bottom. */
     val scrollbackRows: Int get() = terminalView.scrollbackRows
 
@@ -102,12 +117,28 @@ class TerminalViewport(context: Context, typeface: Typeface) : FrameLayout(conte
     private var pinchStartText = 0
     /** How far the fingers have spread since the pinch began, within what keeps the text size in bounds. */
     private var pinchScale = 1f
+    /** How far the fingers have come together or apart since the pinch began, unbounded. */
+    private var squeeze = 1f
+    /** Whether this pinch may become a squeeze: not one that starts zoomed in, which zooms back out. */
+    private var maySqueeze = false
+    private var squeezed = false
+
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    /** This gesture went up or down, or began with two fingers, so it stays the terminal's. */
+    private var notSideways = false
+    private var sideways = false
+    private var velocity: VelocityTracker? = null
 
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
             terminalView.stopScrolling()
             pinchStartText = phoneTextSize
             pinchScale = 1f
+            squeeze = 1f
+            squeezed = false
+            maySqueeze = onSqueeze != null && zoom == 1f
             if (zoom == 1f) {
                 panX = terminalView.left.toFloat()
                 panY = terminalView.top.toFloat()
@@ -118,6 +149,15 @@ class TerminalViewport(context: Context, typeface: Typeface) : FrameLayout(conte
         }
 
         override fun onScale(detector: ScaleGestureDetector): Boolean {
+            if (squeezed) return true
+            squeeze *= detector.scaleFactor
+            if (maySqueeze && squeeze < (if (mode == Mode.PHONE) SQUEEZE_PHONE else SQUEEZE_MIRROR)) {
+                squeezed = true
+                // The squeeze was never about the text, so its size goes back to what it was.
+                if (mode == Mode.PHONE) phoneTextSize = pinchStartText else resetZoom()
+                onSqueeze?.invoke()
+                return true
+            }
             if (mode == Mode.PHONE) {
                 // Each event's factor is a step from the last one: rounded one at a time, a slow pinch would never grow the text.
                 val start = pinchStartText.toFloat()
@@ -287,12 +327,89 @@ class TerminalViewport(context: Context, typeface: Typeface) : FrameLayout(conte
     }
 
     // Two fingers zoom and pan; one finger belongs to the terminal (history, selection, taps).
-    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean = ev.pointerCount >= 2
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.pointerCount >= 2) {
+            notSideways = true
+            return true
+        }
+        return startsSideways(ev)
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(ev: MotionEvent): Boolean {
+        when {
+            sideways -> dragSideways(ev)
+            ev.pointerCount >= 2 -> notSideways = true
+            // Beside a terminal smaller than this view there is no child to intercept, so a side drag there starts here.
+            ev.actionMasked != MotionEvent.ACTION_DOWN -> startsSideways(ev)
+        }
         scaleDetector.onTouchEvent(ev)
         return true
+    }
+
+    /** Whether [ev] makes this one-finger gesture a side drag. Its first direction decides, so a scroll that drifts stays one. */
+    private fun startsSideways(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = ev.rawX
+                downY = ev.rawY
+                sideways = false
+                notSideways = onSideDrag == null || zoom > 1f || terminalView.isSelectingText
+                velocity?.recycle()
+                velocity = if (notSideways) null else VelocityTracker.obtain()
+                track(ev)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                // A long press selects text, and the drag that follows it extends the selection.
+                if (notSideways || terminalView.isSelectingText) return false
+                track(ev)
+                val dx = abs(ev.rawX - downX)
+                val dy = abs(ev.rawY - downY)
+                if (dy > slop && dy * SIDEWAYS > dx) notSideways = true
+                else if (dx > slop * 1.5f && dx > dy * SIDEWAYS) {
+                    sideways = true
+                    // Measured from here, so the screen doesn't jump by the slop.
+                    downX = ev.rawX
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dropVelocity()
+        }
+        return false
+    }
+
+    private fun dragSideways(ev: MotionEvent) {
+        track(ev)
+        val dx = ev.rawX - downX
+        when {
+            ev.pointerCount >= 2 || ev.actionMasked == MotionEvent.ACTION_CANCEL -> endSideways(dx, 0f, cancelled = true)
+            ev.actionMasked == MotionEvent.ACTION_MOVE -> onSideDrag?.invoke(dx)
+            ev.actionMasked == MotionEvent.ACTION_UP -> {
+                velocity?.computeCurrentVelocity(1000)
+                endSideways(dx, velocity?.xVelocity ?: 0f, cancelled = false)
+            }
+        }
+    }
+
+    private fun endSideways(dx: Float, speed: Float, cancelled: Boolean) {
+        sideways = false
+        notSideways = true
+        dropVelocity()
+        onSideDragEnd(dx, speed, cancelled)
+    }
+
+    /** By where the finger is on the screen: this view moves with the drag, so its own coordinates would lag behind. */
+    private fun track(ev: MotionEvent) {
+        val v = velocity ?: return
+        val onScreen = MotionEvent.obtain(ev)
+        onScreen.setLocation(ev.rawX, ev.rawY)
+        v.addMovement(onScreen)
+        onScreen.recycle()
+    }
+
+    private fun dropVelocity() {
+        velocity?.recycle()
+        velocity = null
     }
 
     companion object {
@@ -300,6 +417,13 @@ class TerminalViewport(context: Context, typeface: Typeface) : FrameLayout(conte
         const val DEFAULT_TEXT_SP = 13f
         const val MIN_TEXT_SP = 5f
         const val MAX_TEXT_SP = 24f
+
+        /** How far fingers come together for a squeeze: well past a pinch that sets the text size, less where a pinch in does nothing. */
+        private const val SQUEEZE_PHONE = 0.55f
+        private const val SQUEEZE_MIRROR = 0.75f
+
+        /** How much more a drag goes sideways than up or down to count as one. */
+        private const val SIDEWAYS = 1.8f
 
         /** The room left at each side of the terminal, in dp. */
         const val SIDE_PADDING_DP = 4f

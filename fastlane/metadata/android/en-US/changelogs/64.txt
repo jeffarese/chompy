@@ -1,0 +1,8 @@
+New ways to get around:
+• Drag + onto a session for a new tab, or onto a host for a new session.
+• Pinch in on a terminal to see every tab as a picture.
+• Swipe a terminal sideways for the next pane.
+• Swipe up on the key bar for a bigger message box.
+• Tap the eye on Home to see only agents.
+
+Terminals now show pictures sent with the Kitty graphics protocol, and text stays readable after switching themes. Split right and Split down no longer report an error when they worked.

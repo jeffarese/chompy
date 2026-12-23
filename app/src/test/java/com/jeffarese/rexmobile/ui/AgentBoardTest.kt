@@ -20,13 +20,13 @@ class AgentBoardTest {
         ProgramStatus(id = id, state = state, kind = kind, updatedAt = at)
 
     /** One session with a tab per block, so each block's meta is what the board sees. */
-    private fun board(vararg blocks: Pair<String, BlockMeta>): List<BoardEntry> {
+    private fun board(vararg blocks: Pair<String, BlockMeta>, withSeen: Boolean = false): List<BoardEntry> {
         val windows = blocks.map { (id, _) -> WindowView("w-$id", layers = listOf(Layer(blocks = listOf(BlockInfo(id))))) }
         val state = HostState(
             views = mapOf("s" to SessionView(sessionId = "s", windows = windows)),
             blocks = blocks.toMap(),
         )
-        return agentBoard(listOf(host to state))
+        return agentBoard(listOf(host to state), withSeen)
     }
 
     private fun meta(vararg statuses: ProgramStatus, unseen: Boolean = false, title: String = "") =
@@ -56,6 +56,24 @@ class AgentBoardTest {
             "shell" to meta(),
         )
         assertEquals(emptyList<String>(), entries.map { it.blockId })
+    }
+
+    @Test
+    fun activityKeepsWhatWasSeenButNoPlainShells() {
+        val entries = board(
+            "done" to meta(status("done")),
+            "fail" to meta(status("error")),
+            "idle" to meta(status("idle")),
+            "shell" to meta(),
+            "work" to meta(status("working")),
+            withSeen = true,
+        )
+        assertEquals(setOf("done", "fail", "idle", "work"), entries.map { it.blockId }.toSet())
+        assertEquals(listOf(BoardGroup.FAILED, BoardGroup.DONE, BoardGroup.WORKING), boardSections(entries, withSeen = false).map { it.first })
+        assertEquals(
+            "what is done only grows, so it goes last",
+            listOf(BoardGroup.FAILED, BoardGroup.WORKING, BoardGroup.DONE), boardSections(entries, withSeen = true).map { it.first },
+        )
     }
 
     @Test

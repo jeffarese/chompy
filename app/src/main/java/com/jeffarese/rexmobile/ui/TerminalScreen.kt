@@ -12,12 +12,13 @@ import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -99,25 +101,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.HorizontalAlignmentLine
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.VerticalAlignmentLine
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -134,6 +140,7 @@ import androidx.compose.ui.zIndex
 import com.jeffarese.rexmobile.model.AppModel
 import com.jeffarese.rexmobile.model.BlockMeta
 import com.jeffarese.rexmobile.model.ConnStatus
+import com.jeffarese.rexmobile.model.HostConnection
 import com.jeffarese.rexmobile.model.KeepScreenOn
 import com.jeffarese.rexmobile.model.PaneId
 import com.jeffarese.rexmobile.rex.FileUpload
@@ -160,7 +167,10 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 private val NO_INFO = MutableStateFlow(ScreenInfo())
 private val NOT_LAGGED = MutableStateFlow(false)
@@ -230,13 +240,13 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
     // A new tab or split on its way, as the pill says it: one at a time, so a second tap doesn't make two.
     var opening by remember { mutableStateOf<String?>(null) }
     /** Asks the host for a tab or a split, saying what is on its way, and why if it didn't come. */
-    fun <T : Any> open(working: String, what: String, call: suspend () -> T?, then: (T) -> Unit = {}) {
+    fun <T : Any> open(working: String, what: String, call: suspend () -> T?, on: HostConnection = conn, then: (T) -> Unit = {}) {
         if (opening != null) return
         val origin = requested
         opening = working
         scope.launch {
             val made = try {
-                attempt(context, conn, what, call)
+                attempt(context, on, what, call)
             } finally {
                 opening = null
             }
@@ -245,6 +255,28 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
         }
     }
     fun newTab() = open("Opening a tab…", "open a tab", { conn.newWindow(sid) }) { requested = Target(conn.id, sid, it, null) }
+    /** Splits the pane on show and moves to the new one. */
+    fun splitPane(direction: String) {
+        val from = blockId ?: return
+        val window = win ?: return
+        val before = window.terminalBlocks.map { it.blockId }.toSet()
+        open("Splitting the pane…", "split the pane", {
+            conn.splitBlock(sid, from, direction)
+            // Rex doesn't name the pane it made, but it turns up in the tab.
+            withTimeout(NEW_PANE_MS) {
+                conn.state.mapNotNull { s ->
+                    s.views[sid]?.windows?.firstOrNull { it.windowId == window.windowId }?.terminalBlocks?.firstOrNull { it.blockId !in before }?.blockId
+                }.first()
+            }
+        }) { made -> requested = Target(conn.id, sid, window.windowId, made) }
+    }
+    /** Shows [next]: here when it is in this session, and on a screen of its own otherwise. */
+    fun goTo(next: Target) {
+        if (next == target || (next.hostId == conn.id && next.sessionId == sid)) requested = next else onSwitch(next)
+    }
+    var overview by remember { mutableStateOf(false) }
+    // The whole screen and the terminal in it, for the overview to open out of one and into the other.
+    val placed = remember { arrayOfNulls<LayoutCoordinates>(2) }
 
     val viewport = remember {
         TerminalViewport(context, RexFonts.terminal(context)).apply {
@@ -294,8 +326,36 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
     val neighbours = windows.indexOfFirst { it.windowId == win?.windowId }.let { i ->
         if (i < 0) emptyList() else listOfNotNull(windows.getOrNull(i - 1), windows.getOrNull(i + 1)).mapNotNull(::shownBlock)
     }
-    LaunchedEffect(neighbours, compressed, syncing) {
-        if (compressed == true && !syncing) neighbours.forEach { model.prewarm(conn, sid, it) }
+    val beside = win?.let { swipeNeighbours(conn.id, sid, windows, it.windowId, blockId, splits = true) } ?: (null to null)
+    val swipe = remember { PaneSwipe(scope, terminalHaptics) }
+    swipe.room = SwipeRoom(beside.first != null, beside.second != null, add = blockId != null && opening == null)
+    swipe.flick = with(LocalDensity.current) { 700.dp.toPx() }
+    swipe.onMove = { way ->
+        when (way) {
+            SwipeEnd.PREVIOUS -> beside.first?.let { requested = it }
+            SwipeEnd.NEXT -> beside.second?.let { requested = it }
+            SwipeEnd.ADD -> splitPane("horizontal")
+            SwipeEnd.STAY -> Unit
+        }
+    }
+    viewport.onSideDrag = if (!swipe.room.previous && !swipe.room.next && !swipe.room.add) null else { dx ->
+        swipe.width = viewport.width.toFloat()
+        swipe.drag(dx)
+    }
+    viewport.onSideDragEnd = swipe::end
+    fun openOverview() {
+        if (blockId == null) return
+        focusManager.clearFocus()
+        viewport.hideKeyboard()
+        overview = true
+    }
+    viewport.onSqueeze = {
+        terminalHaptics.confirm()
+        openOverview()
+    }
+    val warmed = (listOfNotNull(beside.first?.blockId, beside.second?.blockId) + neighbours).distinct()
+    LaunchedEffect(warmed, compressed, syncing) {
+        if (compressed == true && !syncing) warmed.forEach { model.prewarm(conn, sid, it) }
     }
     LaunchedEffect(blockId, state.blocks[blockId]?.unseen) { blockId?.let { conn.markSeen(it) } }
 
@@ -412,276 +472,329 @@ fun TerminalScreen(model: AppModel, target: Target, onBack: () -> Unit, onSwitch
     }
     val agentPane = Agent.from(program) != null || isCodex || isClaude || meta?.statuses?.isNotEmpty() == true
 
-    Column(
-        // Any touch on the screen counts, the terminal's included: seen on its way down, and left for what it lands on.
-        Modifier.pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) touched()
+    Box(Modifier.fillMaxSize().onGloballyPositioned { placed[0] = it }) {
+        Column(
+            // Any touch on the screen counts, the terminal's included: seen on its way down, and left for what it lands on.
+            Modifier.pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) touched()
+                }
             }
-        }
-            .fillMaxSize().background(Rex.bg).statusBarsPadding()
-            // A cutout or a navigation bar at the side, as in landscape, keeps off the terminal's columns and the back button.
-            .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.navigationBars).only(WindowInsetsSides.Horizontal)),
-    ) {
-        // Top bar, or the one line it folds to
-        if (collapsed) {
-            val elsewhere = windows.filter { it.windowId != win?.windowId }.flatMap { it.blocks }.mapNotNull { state.blocks[it.blockId] }
-            CollapsedHeader(
-                title = paneTitle,
-                status = state.status,
-                agent = agentState(status),
-                // Other tabs can't be seen from here, so a dot says when one of them wants a look.
-                elsewhere = when {
-                    elsewhere.any { it.status?.state == "blocked" } -> Rex.blocked
-                    elsewhere.any { it.unseen } -> Rex.unseen
-                    else -> null
-                },
-                onExpand = { if (landscape) landscapeHeader = true else settings.terminalHeaderCollapsed.value = false },
-            )
-        } else Row(Modifier.fillMaxWidth().height(52.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back", tint = Rex.text) }
-            Column(
-                Modifier.weight(1f).heightIn(min = 48.dp)
-                    .semantics { contentDescription = "Switch terminal" }
-                    .clickable(role = Role.Button) {
-                        focusManager.clearFocus()
-                        switching = true
+                .fillMaxSize().background(Rex.bg).statusBarsPadding()
+                // A cutout or a navigation bar at the side, as in landscape, keeps off the terminal's columns and the back button.
+                .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.navigationBars).only(WindowInsetsSides.Horizontal))
+                // Under the overview it is only a backdrop, which a screen reader shouldn't wander into.
+                .then(if (overview) Modifier.clearAndSetSemantics {} else Modifier),
+        ) {
+            // Top bar, or the one line it folds to
+            if (collapsed) {
+                val elsewhere = windows.filter { it.windowId != win?.windowId }.flatMap { it.blocks }.mapNotNull { state.blocks[it.blockId] }
+                CollapsedHeader(
+                    title = paneTitle,
+                    status = state.status,
+                    agent = agentState(status),
+                    // Other tabs can't be seen from here, so a dot says when one of them wants a look.
+                    elsewhere = when {
+                        elsewhere.any { it.status?.state == "blocked" } -> Rex.blocked
+                        elsewhere.any { it.unseen } -> Rex.unseen
+                        else -> null
                     },
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        paneTitle, color = Rex.text, fontWeight = FontWeight.SemiBold,
-                        fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Icon(Icons.Outlined.ExpandMore, null, tint = Rex.textDim, modifier = Modifier.size(19.dp))
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ConnectionDot(state.status)
-                    Spacer(Modifier.width(6.dp))
-                    agentState(status)?.let { (label, color) ->
-                        Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                        Text(" · ", color = Rex.textDim, fontSize = 12.sp)
+                    onExpand = { if (landscape) landscapeHeader = true else settings.terminalHeaderCollapsed.value = false },
+                )
+            } else Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                DiscButton(Icons.AutoMirrored.Outlined.ArrowBack, "Back", onClick = onBack)
+                Spacer(Modifier.width(4.dp))
+                Column(
+                    Modifier.weight(1f).heightIn(min = 48.dp)
+                        .semantics { contentDescription = "Switch terminal" }
+                        .clickable(role = Role.Button) {
+                            focusManager.clearFocus()
+                            switching = true
+                        },
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            paneTitle, color = Rex.text, fontWeight = FontWeight.SemiBold,
+                            fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        Icon(Icons.Outlined.ExpandMore, null, tint = Rex.textDim, modifier = Modifier.size(19.dp))
                     }
-                    Text(
-                        listOfNotNull(conn.config.label, view?.label, prettyPath(meta?.pwd)).joinToString(" · "),
-                        color = Rex.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ConnectionDot(state.status)
+                        Spacer(Modifier.width(6.dp))
+                        agentState(status)?.let { (label, color) ->
+                            Text(label, color = color, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(" · ", color = Rex.textDim, fontSize = 12.sp)
+                        }
+                        Text(
+                            listOfNotNull(conn.config.label, view?.label, prettyPath(meta?.pwd)).joinToString(" · "),
+                            color = Rex.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                IconButton(onClick = ::openOverview, enabled = blockId != null, modifier = Modifier.width(42.dp)) {
+                    Icon(Icons.Outlined.GridView, "All tabs", tint = Rex.textDim, modifier = Modifier.size(20.dp))
+                }
+                IconButton(
+                    onClick = { if (landscape) landscapeHeader = false else settings.terminalHeaderCollapsed.value = true },
+                    modifier = Modifier.width(42.dp),
+                ) { Icon(Icons.Outlined.ExpandLess, "Hide the header", tint = Rex.textDim) }
+                Box {
+                    DiscButton(Icons.Outlined.MoreVert, "More") {
+                        menuLinks = terminal?.let(::screenLinks).orEmpty()
+                        menu = true
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("New tab") }, enabled = opening == null, onClick = {
+                            menu = false
+                            newTab()
+                        })
+                        if (blockId != null) {
+                            DropdownMenuItem(text = { Text("Split right") }, enabled = opening == null, onClick = {
+                                menu = false
+                                splitPane("horizontal")
+                            })
+                            DropdownMenuItem(text = { Text("Split down") }, enabled = opening == null, onClick = {
+                                menu = false
+                                splitPane("vertical")
+                            })
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Fit to this phone") },
+                            trailingIcon = { if (phoneMode) Icon(Icons.Outlined.Check, "On", tint = Rex.accent) },
+                            onClick = { menu = false; settings.phoneMode.value = !phoneMode },
+                        )
+                        if (!phoneMode) DropdownMenuItem(text = { Text("Reset zoom") }, onClick = { menu = false; viewport.resetZoom() })
+                        if (menuLinks.isNotEmpty()) DropdownMenuItem(text = { Text("Open link…") }, onClick = {
+                            menu = false
+                            linksDialog = menuLinks
+                        })
+                        if (info.value.detectedCommands.isNotEmpty()) DropdownMenuItem(text = { Text("Copy command…") }, onClick = {
+                            menu = false
+                            commandsSheet = true
+                        })
+                        fun copy(text: String) {
+                            menu = false
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("terminal", text))
+                            // Android 13 and later confirm a copy themselves.
+                            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                        }
+                        if (remoteFiles != null) DropdownMenuItem(text = { Text("Browse files") }, onClick = {
+                            menu = false
+                            browsing = true
+                        })
+                        if (terminal != null) DropdownMenuItem(text = { Text("Find in output") }, onClick = {
+                            menu = false
+                            focusManager.clearFocus()
+                            output = recentOutput(terminal)
+                        })
+                        DropdownMenuItem(text = { Text("Copy screen") }, onClick = {
+                            copy(terminal?.let { visibleText(it, viewport.terminalView.topRow) }.orEmpty())
+                        })
+                        DropdownMenuItem(text = { Text("Copy all text") }, onClick = {
+                            copy(terminal?.session?.emulator?.screen?.transcriptTextWithFullLinesJoined.orEmpty())
+                        })
+                        DropdownMenuItem(text = { Text("Reconnect") }, onClick = {
+                            menu = false
+                            conn.ensureAlive(force = true)
+                            terminal?.reconnectNow()
+                        })
+                        HorizontalDivider(color = Rex.divider)
+                        DropdownMenuItem(text = { Text("Close pane", color = Rex.error) }, onClick = { menu = false; confirmClosePane = true })
+                    }
                 }
             }
-            IconButton(onClick = { if (landscape) landscapeHeader = false else settings.terminalHeaderCollapsed.value = true }) {
-                Icon(Icons.Outlined.ExpandLess, "Hide the header", tint = Rex.text)
+
+            // Tabs
+            if (windows.isNotEmpty() && !imeVisible && !collapsed) {
+                WindowTabs(
+                    windows, selected, state.blocks, onSelect = { requested = it },
+                    adding = opening != null, onAdd = ::newTab,
+                )
             }
-            Box {
-                IconButton(onClick = {
-                    menuLinks = terminal?.let(::screenLinks).orEmpty()
-                    menu = true
-                }) { Icon(Icons.Outlined.MoreVert, "More", tint = Rex.text) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("New tab") }, enabled = opening == null, onClick = {
-                        menu = false
-                        newTab()
-                    })
-                    if (blockId != null) {
-                        DropdownMenuItem(text = { Text("Split right") }, enabled = opening == null, onClick = {
-                            menu = false
-                            open("Splitting the pane…", "split the pane", { conn.splitBlock(sid, blockId, "horizontal") })
-                        })
-                        DropdownMenuItem(text = { Text("Split down") }, enabled = opening == null, onClick = {
-                            menu = false
-                            open("Splitting the pane…", "split the pane", { conn.splitBlock(sid, blockId, "vertical") })
-                        })
+            if (win != null && win.blocks.size > 1 && !imeVisible && !collapsed) {
+                PaneStrip(win, blockId, state.blocks) { requested = selected.copy(blockId = it) }
+            }
+
+            // Terminal
+            // A pane sliding aside stays inside the terminal's place.
+            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().background(terminalBg?.let(::Color) ?: Rex.bg).onGloballyPositioned { placed[1] = it }) {
+                // Beside a fitted grid this box's background shows, the terminal's: the viewport draws none of its own,
+                // which would fill the terminal's whole area again on every frame the terminal changes.
+                AndroidView(
+                    factory = { viewport }, update = { it.background = null },
+                    modifier = Modifier.fillMaxSize().graphicsLayer { translationX = swipe.offset },
+                )
+                AddPaneHint(swipe, "New pane", Modifier.align(Alignment.CenterEnd))
+                // The last screen stays while it reconnects, faded so it doesn't pass for current. Not at
+                // once: a stream resumed on return reconnects in a few dozen milliseconds, which would flicker.
+                val faded = terminal != null && screenFaded(state.status, streamState)
+                LaunchedEffect(faded) {
+                    if (faded) delay(FADE_AFTER_MS)
+                    viewport.animate().alpha(if (faded) FADED_ALPHA else 1f).setDuration(FADE_MS)
+                }
+                val noTerminal = blockId == null && view != null
+                val rawOverlay = when {
+                    noTerminal -> "This tab has no terminal"
+                    streamState == StreamState.ENDED -> "This pane has closed"
+                    streamState == StreamState.FAILED -> "Can't stream this pane"
+                    state.status != ConnStatus.ONLINE -> "Reconnecting to ${conn.config.label}…"
+                    streamState == StreamState.RECONNECTING -> "Reconnecting…"
+                    syncing -> "Loading…"
+                    catchingUp -> "Catching up…"
+                    else -> opening
+                }
+                val isTransientReconnect = !noTerminal && streamState != StreamState.ENDED && streamState != StreamState.FAILED &&
+                    (state.status != ConnStatus.ONLINE || streamState == StreamState.RECONNECTING)
+                var showReconnectOverlay by remember { mutableStateOf(false) }
+                LaunchedEffect(isTransientReconnect) {
+                    if (isTransientReconnect) {
+                        delay(RECONNECT_OVERLAY_DELAY_MS)
+                        showReconnectOverlay = true
+                    } else {
+                        showReconnectOverlay = false
                     }
-                    DropdownMenuItem(
-                        text = { Text("Fit to this phone") },
-                        trailingIcon = { if (phoneMode) Icon(Icons.Outlined.Check, "On", tint = Rex.accent) },
-                        onClick = { menu = false; settings.phoneMode.value = !phoneMode },
-                    )
-                    if (!phoneMode) DropdownMenuItem(text = { Text("Reset zoom") }, onClick = { menu = false; viewport.resetZoom() })
-                    if (menuLinks.isNotEmpty()) DropdownMenuItem(text = { Text("Open link…") }, onClick = {
-                        menu = false
-                        linksDialog = menuLinks
-                    })
-                    if (info.value.detectedCommands.isNotEmpty()) DropdownMenuItem(text = { Text("Copy command…") }, onClick = {
-                        menu = false
-                        commandsSheet = true
-                    })
-                    fun copy(text: String) {
-                        menu = false
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("terminal", text))
-                        // Android 13 and later confirm a copy themselves.
-                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                    }
-                    if (remoteFiles != null) DropdownMenuItem(text = { Text("Browse files") }, onClick = {
-                        menu = false
-                        browsing = true
-                    })
-                    if (terminal != null) DropdownMenuItem(text = { Text("Find in output") }, onClick = {
-                        menu = false
-                        focusManager.clearFocus()
-                        output = recentOutput(terminal)
-                    })
-                    DropdownMenuItem(text = { Text("Copy screen") }, onClick = {
-                        copy(terminal?.let { visibleText(it, viewport.terminalView.topRow) }.orEmpty())
-                    })
-                    DropdownMenuItem(text = { Text("Copy all text") }, onClick = {
-                        copy(terminal?.session?.emulator?.screen?.transcriptTextWithFullLinesJoined.orEmpty())
-                    })
-                    DropdownMenuItem(text = { Text("Reconnect") }, onClick = {
-                        menu = false
+                }
+                val overlay = if (isTransientReconnect && !showReconnectOverlay) null else rawOverlay
+                StatusOverlay(
+                    overlay,
+                    // Only something on its way gets the dots: nothing will come of a closed pane, or a tab with no terminal.
+                    spinning = !noTerminal && streamState != StreamState.ENDED && streamState != StreamState.FAILED,
+                    action = if (streamState == StreamState.FAILED && terminal != null) "Retry" to {
                         conn.ensureAlive(force = true)
-                        terminal?.reconnectNow()
-                    })
-                    HorizontalDivider(color = Rex.divider)
-                    DropdownMenuItem(text = { Text("Close pane", color = Rex.error) }, onClick = { menu = false; confirmClosePane = true })
-                }
-            }
-        }
-
-        // Tabs
-        if (windows.isNotEmpty() && !imeVisible && !collapsed) {
-            WindowTabs(
-                windows, selected, state.blocks, onSelect = { requested = it },
-                adding = opening != null, onAdd = ::newTab,
-            )
-        }
-        if (win != null && win.blocks.size > 1 && !imeVisible && !collapsed) {
-            PaneStrip(win, blockId, state.blocks) { requested = selected.copy(blockId = it) }
-        }
-
-        // Terminal
-        Box(Modifier.weight(1f).fillMaxWidth().background(terminalBg?.let(::Color) ?: Rex.bg)) {
-            // Beside a fitted grid this box's background shows, the terminal's: the viewport draws none of its own,
-            // which would fill the terminal's whole area again on every frame the terminal changes.
-            AndroidView(factory = { viewport }, update = { it.background = null }, modifier = Modifier.fillMaxSize())
-            // The last screen stays while it reconnects, faded so it doesn't pass for current. Not at
-            // once: a stream resumed on return reconnects in a few dozen milliseconds, which would flicker.
-            val faded = terminal != null && screenFaded(state.status, streamState)
-            LaunchedEffect(faded) {
-                if (faded) delay(FADE_AFTER_MS)
-                viewport.animate().alpha(if (faded) FADED_ALPHA else 1f).setDuration(FADE_MS)
-            }
-            val noTerminal = blockId == null && view != null
-            val rawOverlay = when {
-                noTerminal -> "This tab has no terminal"
-                streamState == StreamState.ENDED -> "This pane has closed"
-                streamState == StreamState.FAILED -> "Can't stream this pane"
-                state.status != ConnStatus.ONLINE -> "Reconnecting to ${conn.config.label}…"
-                streamState == StreamState.RECONNECTING -> "Reconnecting…"
-                syncing -> "Loading…"
-                catchingUp -> "Catching up…"
-                else -> opening
-            }
-            val isTransientReconnect = !noTerminal && streamState != StreamState.ENDED && streamState != StreamState.FAILED &&
-                (state.status != ConnStatus.ONLINE || streamState == StreamState.RECONNECTING)
-            var showReconnectOverlay by remember { mutableStateOf(false) }
-            LaunchedEffect(isTransientReconnect) {
-                if (isTransientReconnect) {
-                    delay(RECONNECT_OVERLAY_DELAY_MS)
-                    showReconnectOverlay = true
-                } else {
-                    showReconnectOverlay = false
-                }
-            }
-            val overlay = if (isTransientReconnect && !showReconnectOverlay) null else rawOverlay
-            StatusOverlay(
-                overlay,
-                // Only something on its way gets the dots: nothing will come of a closed pane, or a tab with no terminal.
-                spinning = !noTerminal && streamState != StreamState.ENDED && streamState != StreamState.FAILED,
-                action = if (streamState == StreamState.FAILED && terminal != null) "Retry" to {
-                    conn.ensureAlive(force = true)
-                    terminal.reconnectNow()
-                } else null,
-                modifier = Modifier.align(Alignment.TopCenter),
-            )
-            // Claude in fullscreen keeps no history here to scroll, so once scrolling it lags, say why.
-            if (terminal != null && overlay == null && live && !syncing && isClaude && fullscreen && scrollLagged && lagNoteOn && !lagNoteDismissed) {
-                ScrollLagNote(
-                    onDismiss = { settings.dismissLagNote(terminal.blockId) },
-                    onNever = { settings.scrollLagNote.value = false },
+                        terminal.reconnectNow()
+                    } else null,
                     modifier = Modifier.align(Alignment.TopCenter),
                 )
+                // Claude in fullscreen keeps no history here to scroll, so once scrolling it lags, say why.
+                if (terminal != null && overlay == null && live && !syncing && isClaude && fullscreen && scrollLagged && lagNoteOn && !lagNoteDismissed) {
+                    ScrollLagNote(
+                        onDismiss = { settings.dismissLagNote(terminal.blockId) },
+                        onNever = { settings.scrollLagNote.value = false },
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                }
+                val suggestedCommands by remember(info) { derivedStateOf { info.value.detectedCommands } }
+                val topCommand = suggestedCommands.firstOrNull()?.command
+                LaunchedEffect(topCommand) {
+                    if (topCommand != null && topCommand != dismissedCommand) dismissedCommand = null
+                }
+                val showCommandPill = commandPillOn && live && !syncing && suggestedCommands.isNotEmpty() &&
+                    topCommand != dismissedCommand &&
+                    info.value.prompt == null && info.value.survey == null && info.value.fyi == null &&
+                    commandsOverlay.content == null
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    CommandCopyPill(
+                        commands = if (showCommandPill) suggestedCommands else emptyList(),
+                        recentlyCopied = recentlyCopiedCommand,
+                        onCopy = ::copyCommand,
+                        onShowAll = { commandsSheet = true },
+                        onDismiss = { dismissedCommand = topCommand },
+                    )
+                    BottomOverlay(
+                        info = info,
+                        live = live && !syncing,
+                        blocked = status?.takeIf { it.state == "blocked" }?.let { it.msg ?: "Waiting for you" },
+                        scrolledBack = { scrolledBack },
+                        onJump = viewport::scrollToBottom,
+                        onChoose = controls::choose,
+                        onHighlight = controls::highlight,
+                        onTab = controls::goToTab,
+                        onOwn = controls::answerOwn,
+                        onFyi = { note, action ->
+                            terminal?.pressFyi(note, action)
+                            viewport.scrollToBottom()
+                        },
+                        onReadFyi = { terminal?.readFyi() },
+                        onSurvey = { survey, answer ->
+                            terminal?.answerSurvey(survey, answer)
+                            viewport.scrollToBottom()
+                        },
+                    )
+                }
+                commandsOverlay.content?.let { panel ->
+                    Box(Modifier.align(Alignment.BottomCenter).keepTapsOffTerminal()) { panel() }
+                }
+                // With the panes' own strip on show, that already says which one this is.
+                if (win != null && (imeVisible || collapsed)) {
+                    PaneMapFlash(win.placedBlocks, blockId, win.windowId, Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 12.dp))
+                }
             }
-            val suggestedCommands by remember(info) { derivedStateOf { info.value.detectedCommands } }
-            val topCommand = suggestedCommands.firstOrNull()?.command
-            LaunchedEffect(topCommand) {
-                if (topCommand != null && topCommand != dismissedCommand) dismissedCommand = null
-            }
-            val showCommandPill = commandPillOn && live && !syncing && suggestedCommands.isNotEmpty() &&
-                topCommand != dismissedCommand &&
-                info.value.prompt == null && info.value.survey == null && info.value.fyi == null &&
-                commandsOverlay.content == null
-            Column(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                CommandCopyPill(
-                    commands = if (showCommandPill) suggestedCommands else emptyList(),
-                    recentlyCopied = recentlyCopiedCommand,
-                    onCopy = ::copyCommand,
-                    onShowAll = { commandsSheet = true },
-                    onDismiss = { dismissedCommand = topCommand },
-                )
-                BottomOverlay(
-                    info = info,
-                    live = live && !syncing,
-                    blocked = status?.takeIf { it.state == "blocked" }?.let { it.msg ?: "Waiting for you" },
-                    scrolledBack = { scrolledBack },
-                    onJump = viewport::scrollToBottom,
-                    onChoose = controls::choose,
-                    onHighlight = controls::highlight,
-                    onTab = controls::goToTab,
-                    onOwn = controls::answerOwn,
-                    onFyi = { note, action ->
-                        terminal?.pressFyi(note, action)
-                        viewport.scrollToBottom()
-                    },
-                    onReadFyi = { terminal?.readFyi() },
-                    onSurvey = { survey, answer ->
-                        terminal?.answerSurvey(survey, answer)
-                        viewport.scrollToBottom()
-                    },
-                )
-            }
-            commandsOverlay.content?.let { panel ->
-                Box(Modifier.align(Alignment.BottomCenter).keepTapsOffTerminal()) { panel() }
-            }
-        }
 
-        // Input
-        val inputPane = blockId?.let { PaneId(conn.id, it) }
-        InputPanel(
-            pane = inputPane,
-            model = model,
-            controls = controls,
-            info = info,
-            isClaude = isClaude,
-            isCodex = isCodex,
-            program = program,
-            hasActivity = meta?.hasAgentTurn == true,
-            agentBlocked = status?.state == "blocked",
-            working = working,
-            directTyping = directTyping,
-            hint = when {
-                noteInBox -> "Ask Claude about the note…"
-                agentPane -> "Message ${displayProgram(meta).ifBlank { "the agent" }}…"
-                else -> "Run a command…"
-            },
-            onPaste = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let(controls::paste)
-            },
-            onToggleTyping = { directTyping = !directTyping },
-            overlay = commandsOverlay,
-            waiting = waiting,
-            shell = !agentPane && !isClaude,
-            composerFocus = composerFocus,
-            onTyped = touched,
-            directTyped = directTyped,
-            attachments = attachments,
-        )
+            // Input
+            val inputPane = blockId?.let { PaneId(conn.id, it) }
+            InputPanel(
+                pane = inputPane,
+                model = model,
+                controls = controls,
+                info = info,
+                isClaude = isClaude,
+                isCodex = isCodex,
+                program = program,
+                hasActivity = meta?.hasAgentTurn == true,
+                agentBlocked = status?.state == "blocked",
+                working = working,
+                directTyping = directTyping,
+                hint = when {
+                    noteInBox -> "Ask Claude about the note…"
+                    agentPane -> "Message ${displayProgram(meta).ifBlank { "the agent" }}…"
+                    else -> "Run a command…"
+                },
+                onPaste = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let(controls::paste)
+                },
+                onToggleTyping = { directTyping = !directTyping },
+                overlay = commandsOverlay,
+                waiting = waiting,
+                shell = !agentPane && !isClaude,
+                composerFocus = composerFocus,
+                onTyped = touched,
+                directTyped = directTyped,
+                attachments = attachments,
+            )
+        }
+        if (overview && blockId != null) {
+            val hosts by model.hostStates.collectAsState()
+            val here = Target(conn.id, sid, selected.windowId, blockId)
+            val pages = remember(hosts, here) { overviewPages(hosts.map { (c, s) -> c.config to s }, here) }
+            val width = LocalConfiguration.current.screenWidthDp
+            val density = LocalDensity.current
+            // The cards take the terminal's own shape, within what still reads as a card: with a keyboard up it is nearly square.
+            val aspect = remember { (viewport.width.toFloat() / viewport.height.coerceAtLeast(1)).coerceIn(0.62f, 1.6f) }
+            val thumbs = remember {
+                PaneThumbs(context, model, widthPx = with(density) { (width.dp * 0.6f).roundToPx() }, aspect).apply {
+                    drawCurrent(PaneId(conn.id, blockId), viewport.terminalView.topRow)
+                }
+            }
+            // A pinch leaves the grid at the size it passed through, until the host answers with the one it goes back to.
+            LaunchedEffect(remoteSize, here, syncing) { thumbs.drawCurrent(PaneId(conn.id, blockId), viewport.terminalView.topRow) }
+            TabOverview(
+                pages, here, thumbs, aspect,
+                terminal = {
+                    val whole = placed[0]?.takeIf { it.isAttached }
+                    val box = placed[1]?.takeIf { it.isAttached }
+                    if (whole == null || box == null) null else whole.localBoundingBoxOf(box, clipBounds = false)
+                },
+                loaded = !syncing,
+                adding = opening != null,
+                onAdd = { page ->
+                    val host = model.connection(page.hostId)
+                    if (host != null) open("Opening a tab…", "open a tab", { host.newWindow(page.sessionId) }, on = host) { windowId ->
+                        overview = false
+                        goTo(Target(host.id, page.sessionId, windowId, null))
+                    }
+                },
+                onOpen = ::goTo,
+                onDismiss = { overview = false },
+            )
+        }
     }
 
     if (switching) {
@@ -847,6 +960,19 @@ private const val RECONNECT_OVERLAY_DELAY_MS = 1_200L
 internal fun screenFaded(host: ConnStatus, stream: StreamState?): Boolean =
     host != ConnStatus.ONLINE || stream == StreamState.RECONNECTING
 
+/** How long a pane that was just split off may take to turn up in its tab. */
+private const val NEW_PANE_MS = 6_000L
+
+/** A header button on a quiet disc of its own, drawn smaller than the touches it takes. */
+@Composable
+internal fun DiscButton(icon: ImageVector, description: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = modifier) {
+        Box(Modifier.size(38.dp).clip(CircleShape).background(Rex.surfaceHigh), contentAlignment = Alignment.Center) {
+            Icon(icon, description, tint = Rex.text, modifier = Modifier.size(21.dp))
+        }
+    }
+}
+
 private val targetSaver = listSaver<Target, String>(
     save = { listOfNotNull(it.hostId, it.sessionId, it.windowId, it.blockId) },
     restore = { Target(it[0], it[1], it[2], it.getOrNull(3)) },
@@ -1008,6 +1134,22 @@ internal fun InputPanel(
         if (agent != null && (working || hasActivity || conversation)) markStarted()
     }
     val ready = waiting == null
+    // The message box as a card over the terminal, for writing at length. Sent, it is a pill again.
+    var raised by remember { mutableStateOf(false) }
+    val rise by animateFloatAsState(if (raised && !directTyping) 1f else 0f, spring(dampingRatio = 0.9f, stiffness = 480f), label = "composer")
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun raise(on: Boolean) {
+        raised = on
+        if (!on) return
+        keypad.close()
+        if (directTyping) onToggleTyping()
+        else {
+            runCatching { composerFocus?.requestFocus() }
+            keyboard?.show()
+        }
+    }
+    LaunchedEffect(directTyping) { if (directTyping) raised = false }
+    BackHandler(raised) { raised = false }
     /** Paste [text] and press Enter, unless a menu would take that Enter as its answer. True if it was sent. */
     fun send(text: String): Boolean {
         if (!ready || (text.isNotEmpty() && menuOpen)) return false
@@ -1075,111 +1217,123 @@ internal fun InputPanel(
 
     Column(Modifier.fillMaxWidth().background(Rex.surface).imePadding().navigationBarsPadding()) {
         HorizontalDivider(thickness = 0.5.dp, color = Rex.divider)
-        if (suggestions != null && !suggestionsOver) {
-            SlashSuggestions(suggestions, sendEnabled = sendEnabled, expanded = commandsShown, onExpand = toggleCommands, onPick = ::pick)
-        } else if (isClaude && stripShown) {
-            val covered = info.value.prompt != null
-            ClaudeBar(
-                mode = stripValue(info.value.claudeMode, lastMode, covered),
-                effort = stripValue(info.value.claudeEffort, lastEffort, covered),
-                onCycleMode = { if (sendEnabled) controls.cycleMode() },
-                onEffort = { send("/effort $it") },
-                onCommand = ::command,
-                enabled = sendEnabled,
-                disabledReason = waiting,
-                expanded = commandsShown,
-                onExpand = toggleCommands,
-                items = strip,
-            )
-        }
-        // The strip's mode chip sends Shift+Tab for Claude, so while it shows the bar keeps its room for other keys.
-        // Taken off the strip, the mode is back to the bar's Shift+Tab.
-        val hiddenKeys by model.settings.hiddenKeys.flow.collectAsState()
-        val keyOrder by model.settings.keyOrder.flow.collectAsState()
-        val keys = remember(hiddenKeys, keyOrder) { model.settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS) }
-        val adaptive by model.settings.agentKeys.flow.collectAsState()
-        var picker by remember(controls, agent, ready, working, agentBlocked, adaptive) { mutableStateOf<Boolean?>(null) }
-        val actions: (@Composable () -> Unit)? = if (agent == null || !adaptive || shell || (agent == Agent.AMP && started)) null else {
-            {
-                val screen = info.value
-                AgentButtons(
-                    agent,
-                    model = screen.footerModel.takeIf { agent == Agent.CODEX || agent == Agent.CLAUDE },
-                    effort = when (agent) {
-                        Agent.CLAUDE -> screen.claudeEffort
-                        Agent.CODEX -> screen.codexEffort
-                        else -> null
-                    },
-                    access = agent.controls(screen, ready, working, agentBlocked),
-                    onStep = if (agent == Agent.CODEX && started) { higher ->
-                        if (agent.controls(info.value, ready, working, agentBlocked).canStep) {
-                            controls.stepCodexEffort(higher)
-                        }
-                    } else null,
-                ) { effort ->
-                    val current = info.value
-                    if (agent.controls(current, ready, working, agentBlocked).canSelect) {
-                        keypad.close()
-                        allCommands = false
-                        if (current.picker != null) picker = effort
-                        else if (agent.needsModelName && !effort) picker = false
-                        else {
-                            if (agent.nativePicker(effort)) picker = effort
-                            controls.openSettings(agent, effort)
+        RisingComposer(rise, bar = {
+            if (suggestions != null && !suggestionsOver) {
+                SlashSuggestions(suggestions, sendEnabled = sendEnabled, expanded = commandsShown, onExpand = toggleCommands, onPick = ::pick)
+            } else if (isClaude && stripShown) {
+                val covered = info.value.prompt != null
+                ClaudeBar(
+                    mode = stripValue(info.value.claudeMode, lastMode, covered),
+                    effort = stripValue(info.value.claudeEffort, lastEffort, covered),
+                    onCycleMode = { if (sendEnabled) controls.cycleMode() },
+                    onEffort = { send("/effort $it") },
+                    onCommand = ::command,
+                    enabled = sendEnabled,
+                    disabledReason = waiting,
+                    expanded = commandsShown,
+                    onExpand = toggleCommands,
+                    items = strip,
+                )
+            }
+            // The strip's mode chip sends Shift+Tab for Claude, so while it shows the bar keeps its room for other keys.
+            // Taken off the strip, the mode is back to the bar's Shift+Tab.
+            val hiddenKeys by model.settings.hiddenKeys.flow.collectAsState()
+            val keyOrder by model.settings.keyOrder.flow.collectAsState()
+            val keys = remember(hiddenKeys, keyOrder) { model.settings.shownKeys(KEY_BAR_IDS, DEFAULT_HIDDEN_KEYS) }
+            val adaptive by model.settings.agentKeys.flow.collectAsState()
+            var picker by remember(controls, agent, ready, working, agentBlocked, adaptive) { mutableStateOf<Boolean?>(null) }
+            val actions: (@Composable () -> Unit)? = if (agent == null || !adaptive || shell || (agent == Agent.AMP && started)) null else {
+                {
+                    val screen = info.value
+                    AgentButtons(
+                        agent,
+                        model = screen.footerModel.takeIf { agent == Agent.CODEX || agent == Agent.CLAUDE },
+                        effort = when (agent) {
+                            Agent.CLAUDE -> screen.claudeEffort
+                            Agent.CODEX -> screen.codexEffort
+                            else -> null
+                        },
+                        access = agent.controls(screen, ready, working, agentBlocked),
+                        onStep = if (agent == Agent.CODEX && started) { higher ->
+                            if (agent.controls(info.value, ready, working, agentBlocked).canStep) {
+                                controls.stepCodexEffort(higher)
+                            }
+                        } else null,
+                    ) { effort ->
+                        val current = info.value
+                        if (agent.controls(current, ready, working, agentBlocked).canSelect) {
+                            keypad.close()
+                            allCommands = false
+                            if (current.picker != null) picker = effort
+                            else if (agent.needsModelName && !effort) picker = false
+                            else {
+                                if (agent.nativePicker(effort)) picker = effort
+                                controls.openSettings(agent, effort)
+                            }
                         }
                     }
                 }
             }
-        }
-        if (agent != null) picker?.let { effort ->
-            if (agent.needsModelName) {
-                ModelNameDialog(agent, onApply = { command ->
-                    if (agent.controls(info.value, ready, working, agentBlocked).canSelect && info.value.picker == null) {
-                        controls.modifiers.clear()
-                        controls.submit(command)
-                    }
-                    picker = null
-                }, onDismiss = { picker = null })
-            } else key(controls, agent) { AgentSelector(agent, effort, info, controls) { picker = null } }
-        }
-        KeyBar(
-            agentActions = actions,
-            showActions = !started,
-            controls = controls, directTyping = directTyping, onPaste = onPaste, onToggleTyping = onToggleTyping,
-            profile = when {
-                !adaptive || shell -> KeyProfile.TERMINAL
-                isCodex -> KeyProfile.CODEX
-                isClaude -> KeyProfile.CLAUDE
-                else -> KeyProfile.AGENT
-            },
-            shiftTab = !(isClaude && stripShown && suggestions == null && STRIP_MODE in strip),
-            keys = keys,
-            stripShown = stripShown,
-            onToggleStrip = if (isClaude) ({ model.settings.claudeStripShown.value = !stripShown }) else null,
-            enabled = ready,
-            menuOpen = menuOpen,
-            keypad = keypad,
-            overlay = overlay,
-            onExpand = { allCommands = false },
-        )
-        if (attachments != null) UploadStatusRow(attachments)
-        if (!directTyping) {
-            Composer(
-                draft, ::updateDraft,
-                when {
-                    waiting != null -> waiting
-                    menuOpen -> "Pick an option above"
-                    else -> hint
-                },
-                working, controls,
-                onSend = { text -> if (send(text)) updateDraft(TextFieldValue()) },
-                menuOpen = menuOpen,
-                enabled = ready,
-                shell = shell,
-                focusRequester = composerFocus,
-                leading = attachments?.let { { AttachButton(it, enabled = ready) } },
-                onImages = attachments?.let { a -> { uris -> a.sendPasted(uris) } },
-            )
+            if (agent != null) picker?.let { effort ->
+                if (agent.needsModelName) {
+                    ModelNameDialog(agent, onApply = { command ->
+                        if (agent.controls(info.value, ready, working, agentBlocked).canSelect && info.value.picker == null) {
+                            controls.modifiers.clear()
+                            controls.submit(command)
+                        }
+                        picker = null
+                    }, onDismiss = { picker = null })
+                } else key(controls, agent) { AgentSelector(agent, effort, info, controls) { picker = null } }
+            }
+            Box(Modifier.swipesVertically(onUp = { raise(true) }, onDown = { raised = false })) {
+                KeyBar(
+                    agentActions = actions,
+                    showActions = !started,
+                    controls = controls, directTyping = directTyping, onPaste = onPaste, onToggleTyping = onToggleTyping,
+                    profile = when {
+                        !adaptive || shell -> KeyProfile.TERMINAL
+                        isCodex -> KeyProfile.CODEX
+                        isClaude -> KeyProfile.CLAUDE
+                        else -> KeyProfile.AGENT
+                    },
+                    shiftTab = !(isClaude && stripShown && suggestions == null && STRIP_MODE in strip),
+                    keys = keys,
+                    stripShown = stripShown,
+                    onToggleStrip = if (isClaude) ({ model.settings.claudeStripShown.value = !stripShown }) else null,
+                    enabled = ready,
+                    menuOpen = menuOpen,
+                    keypad = keypad,
+                    overlay = overlay,
+                    onExpand = { allCommands = false },
+                )
+            }
+            if (attachments != null) UploadStatusRow(attachments)
+        }) {
+            if (!directTyping) {
+                Composer(
+                    draft, ::updateDraft,
+                    when {
+                        waiting != null -> waiting
+                        menuOpen -> "Pick an option above"
+                        else -> hint
+                    },
+                    working, controls,
+                    onSend = { text ->
+                        if (send(text)) {
+                            updateDraft(TextFieldValue())
+                            raised = false
+                        }
+                    },
+                    menuOpen = menuOpen,
+                    enabled = ready,
+                    shell = shell,
+                    focusRequester = composerFocus,
+                    leading = attachments?.let { { AttachButton(it, enabled = ready) } },
+                    onImages = attachments?.let { a -> { uris -> a.sendPasted(uris) } },
+                    rise = rise,
+                    onRise = ::raise,
+                )
+            }
         }
     }
 
@@ -1686,8 +1840,9 @@ private fun PaneStrip(win: WindowView, selected: String?, metas: Map<String, Blo
         Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Canvas(
-            Modifier.size(width = 54.dp, height = 34.dp).pointerInput(placed) {
+        PaneMap(
+            placed, selected, 54.dp, 34.dp,
+            Modifier.pointerInput(placed) {
                 detectTapGestures { pos ->
                     val hit = placed.lastOrNull { (_, r) ->
                         pos.x / size.width in r[0]..(r[0] + r[2]) && pos.y / size.height in r[1]..(r[1] + r[3])
@@ -1695,22 +1850,7 @@ private fun PaneStrip(win: WindowView, selected: String?, metas: Map<String, Blo
                     hit?.let { onSelect(it.first) }
                 }
             },
-        ) {
-            val gap = 2.dp.toPx()
-            placed.forEach { (id, r) ->
-                val topLeft = Offset(r[0].toFloat() * size.width + gap / 2, r[1].toFloat() * size.height + gap / 2)
-                val sz = Size(r[2].toFloat() * size.width - gap, r[3].toFloat() * size.height - gap)
-                val isSel = id == selected
-                drawRoundRect(
-                    color = if (isSel) Rex.accent else Rex.surfaceHigh, topLeft = topLeft, size = sz,
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()),
-                )
-                if (!isSel) drawRoundRect(
-                    color = Rex.divider, topLeft = topLeft, size = sz, style = Stroke(1f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()),
-                )
-            }
-        }
+        )
         Spacer(Modifier.width(10.dp))
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             placed.forEach { (id, _) ->

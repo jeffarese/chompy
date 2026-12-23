@@ -215,7 +215,7 @@ fun HomeViewSheet(
                 HorizontalDivider(color = Rex.divider, thickness = 0.5.dp, modifier = Modifier.padding(start = 14.dp))
                 ViewToggleRow(
                     title = "Agents only",
-                    subtitle = "Hide plain shell tabs without an agent status",
+                    subtitle = "Every agent, newest first, and no plain shells",
                     checked = watchOnly,
                     onCheckedChange = { haptics.keyTap(); onWatchOnly(it) },
                 )
