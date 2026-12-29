@@ -22,6 +22,8 @@ Changes from upstream:
   and the view's own Ctrl and Alt mapping are removed; `Keys` maps Android's key codes to Ghostty's.
 - `TextStyle` carries the underline's style (double, curly, dotted, dashed) and overline, which
   `TerminalRenderer` draws.
+- `TerminalRenderer` centers a character narrower than its two cells, as Chinese, Japanese and
+  Korean ones are, where Termux stretches it to fill them.
 - `TerminalSession` no longer starts a local process through JNI. It is fed output from a Rex
   server and sends typed input back through a `RemoteInput`, and the remote terminal decides the
   size. Termux's `JNI.java` and its native process code are removed.
