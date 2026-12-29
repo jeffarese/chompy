@@ -190,7 +190,7 @@ public final class TerminalRenderer {
             // Check if the measured text width for this cell is not the same as the terminal gives it.
             // This could happen for some fonts which are not truly monospace, or for more exotic characters such as
             // smileys which android font renders as wide.
-            // If this is detected, we draw this cell scaled to match the width the terminal expects.
+            // If this is detected, we draw this cell by itself, scaled to the width the terminal expects or centered in it.
             final float measuredCodePointWidth = (charsForCell == 1 && codePoint < asciiMeasures.length) ? asciiMeasures[codePoint] :
                 measureCell(line, currentCharIndex, charsForCell);
             final boolean fontWidthMismatch = Math.abs(measuredCodePointWidth / mFontWidth - cellWidth) > 0.01;
@@ -296,13 +296,17 @@ public final class TerminalRenderer {
 
         mes = mes / mFontWidth;
         boolean savedMatrix = false;
-        if (Math.abs(mes - runWidthColumns) > 0.01) {
+        // A CJK glyph is one em wide, and two cells of most mono fonts are 1.2: stretched to fill them it looks squashed.
+        // It keeps its shape in the middle of its cells instead. (A cell that doesn't fit is always a run of its own.)
+        final boolean centered = runWidthColumns == 2 && mes > 0 && mes < runWidthColumns - 0.01;
+        if (!centered && Math.abs(mes - runWidthColumns) > 0.01) {
             canvas.save();
             canvas.scale(runWidthColumns / mes, 1.f);
             left *= mes / runWidthColumns;
             right *= mes / runWidthColumns;
             savedMatrix = true;
         }
+        final float textLeft = centered ? left + (runWidthColumns - mes) * mFontWidth / 2 : left;
 
         if (backColor != palette[TextStyle.COLOR_INDEX_BACKGROUND]) {
             // Only draw non-default background.
@@ -338,7 +342,13 @@ public final class TerminalRenderer {
             mTextPaint.setColor(foreColor);
 
             // The text alignment is the default Paint.Align.LEFT.
-            canvas.drawText(text, startCharIndex, runWidthChars, left, y - mFontLineSpacingAndAscent, mTextPaint);
+            if (centered && (underline == TextStyle.UNDERLINE_SINGLE || strikeThrough)) {
+                // The font's own lines are as wide as the text: two spaces draw them across both cells, without gaps.
+                canvas.drawText("  ", left, y - mFontLineSpacingAndAscent, mTextPaint);
+                mTextPaint.setUnderlineText(false);
+                mTextPaint.setStrikeThruText(false);
+            }
+            canvas.drawText(text, startCharIndex, runWidthChars, textLeft, y - mFontLineSpacingAndAscent, mTextPaint);
             if (underline > TextStyle.UNDERLINE_SINGLE || overline) drawLines(canvas, left, right, y, underline, overline, foreColor);
         }
 
