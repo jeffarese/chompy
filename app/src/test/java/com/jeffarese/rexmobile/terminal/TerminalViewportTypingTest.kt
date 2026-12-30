@@ -167,6 +167,29 @@ class TerminalViewportTypingTest {
     }
 
     @Test
+    fun theKeyBarsModifiersAreNotForTextBeingComposed() {
+        language("ja-JP")
+        tv.onCreateInputConnection(EditorInfo()).setComposingText("あか", 1)
+        viewport.stickyAlt = true
+        tv.finishComposing()
+        idle()
+        assertEquals("あか", typed)
+        assertEquals("alt is still held for the key", true, viewport.stickyAlt)
+    }
+
+    @Test
+    fun textBeingComposedStaysWithItsOwnPane() {
+        language("ja-JP")
+        val input = tv.onCreateInputConnection(EditorInfo())
+        input.setComposingText("あ", 1)
+        val next = TestSession(40, 10) { tv.onScreenUpdated() }
+        viewport.attach(next.session)
+        input.finishComposingText()
+        assertEquals("あ", typed)
+        assertEquals("", next.typed.toString())
+    }
+
+    @Test
     fun theMessageBoxsHeldCharactersAreEncodedToo() {
         assertEquals("\u0003", viewport.encodeTyped("c", ctrl = true, alt = false, shift = false)?.toString(Charsets.UTF_8))
         kitty()

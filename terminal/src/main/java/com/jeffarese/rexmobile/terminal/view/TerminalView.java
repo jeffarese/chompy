@@ -361,6 +361,8 @@ public final class TerminalView extends View {
      */
     public boolean attachSession(TerminalSession session) {
         if (session == mTermSession) return false;
+        // Text still being composed was meant for the terminal shown until now.
+        finishComposing();
         stopScrolling();
         mScroll.toBottom();
         reportScrollback();
@@ -383,7 +385,7 @@ public final class TerminalView extends View {
     private boolean mComposes;
     /** What the keyboard is composing, drawn at the cursor since the program hasn't been sent it yet. */
     private String mComposing = "";
-    private InputConnection mInput;
+    private BaseInputConnection mInput;
 
     /** Android has no callback for the keyboard's language, but changes this setting with it. */
     private final ContentObserver mKeyboardLanguage = new ContentObserver(new Handler(Looper.getMainLooper())) {
@@ -408,8 +410,12 @@ public final class TerminalView extends View {
 
     /** Type what the keyboard is composing, before a key that doesn't come from it, such as the key bar's, goes out. */
     public void finishComposing() {
-        if (mComposing.isEmpty() || mInput == null) return;
-        mInput.finishComposingText();
+        if (mComposing.isEmpty() || mInput == null || mTermSession == null) return;
+        String text = mComposing;
+        mInput.getEditable().clear();
+        setComposing("");
+        // Written as it is: the key bar's modifiers are for the key that follows, not for this text.
+        mTermSession.write(text);
         // The keyboard still holds the text, and would go on composing it.
         inputMethods().restartInput(this);
     }
