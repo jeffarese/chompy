@@ -5,6 +5,7 @@ import android.annotation.TargetApi;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.database.ContentObserver;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
@@ -13,6 +14,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
@@ -32,6 +34,8 @@ import android.view.autofill.AutofillValue;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.InputMethodSubtype;
 import android.widget.OverScroller;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
@@ -44,6 +48,8 @@ import com.jeffarese.rexmobile.terminal.emulator.TerminalEmulator;
 import com.jeffarese.rexmobile.terminal.emulator.TerminalSession;
 import com.jeffarese.rexmobile.terminal.emulator.TextStyle;
 import com.jeffarese.rexmobile.terminal.view.textselection.TextSelectionCursorController;
+
+import java.util.Locale;
 
 /** View displaying and interacting with a {@link TerminalSession}. */
 public final class TerminalView extends View {
@@ -373,8 +379,50 @@ public final class TerminalView extends View {
         return true;
     }
 
+    /** Whether the keyboard's language is written by composing: Chinese, Japanese or Korean. */
+    private boolean mComposes;
+    /** What the keyboard is composing, drawn at the cursor since the program hasn't been sent it yet. */
+    private String mComposing = "";
+    private InputConnection mInput;
+
+    /** Android has no callback for the keyboard's language, but changes this setting with it. */
+    private final ContentObserver mKeyboardLanguage = new ContentObserver(new Handler(Looper.getMainLooper())) {
+        @Override
+        public void onChange(boolean selfChange) {
+            if (isFocused() && composes() != mComposes) inputMethods().restartInput(TerminalView.this);
+        }
+    };
+
+    private InputMethodManager inputMethods() {
+        return (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+    }
+
+    private boolean composes() {
+        InputMethodSubtype subtype = inputMethods().getCurrentInputMethodSubtype();
+        if (subtype == null) return false;
+        String tag = subtype.getLanguageTag();
+        if (tag.isEmpty()) tag = subtype.getLocale().replace('_', '-');
+        String language = Locale.forLanguageTag(tag).getLanguage();
+        return language.equals("ja") || language.equals("zh") || language.equals("ko");
+    }
+
+    /** Type what the keyboard is composing, before a key that doesn't come from it, such as the key bar's, goes out. */
+    public void finishComposing() {
+        if (mComposing.isEmpty() || mInput == null) return;
+        mInput.finishComposingText();
+        // The keyboard still holds the text, and would go on composing it.
+        inputMethods().restartInput(this);
+    }
+
+    private void setComposing(CharSequence text) {
+        if (mComposing.contentEquals(text)) return;
+        mComposing = text.toString();
+        invalidate();
+    }
+
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+        mComposes = composes();
         // Ensure that inputType is only set if TerminalView is selected view with the keyboard and
         // an alternate view is not selected, like an EditText. This is necessary if an activity is
         // initially started with the alternate view or if activity is returned to from another app
@@ -397,7 +445,10 @@ public final class TerminalView extends View {
                 // https://github.com/termux/termux-app/issues/87.
                 // https://github.com/termux/termux-app/issues/126.
                 // https://github.com/termux/termux-app/issues/137 (japanese chars and TYPE_NULL).
-                outAttrs.inputType = InputType.TYPE_NULL;
+                //
+                // Gboard offers only a Latin layout on TYPE_NULL, so a language that is composed gets a text field.
+                // Only such a language: in others a text field brings suggestions, which type a word twice.
+                outAttrs.inputType = mComposes ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS : InputType.TYPE_NULL;
             }
         } else {
             // Corresponds to android:inputType="text"
@@ -408,12 +459,19 @@ public final class TerminalView extends View {
         // keyboard on Android TV (see https://github.com/termux/termux-app/issues/221).
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN;
 
-        return new BaseInputConnection(this, true) {
+        mInput = new BaseInputConnection(this, true) {
+
+            @Override
+            public boolean setComposingText(CharSequence text, int newCursorPosition) {
+                setComposing(text);
+                return super.setComposingText(text, newCursorPosition);
+            }
 
             @Override
             public boolean finishComposingText() {
                 if (TERMINAL_VIEW_KEY_LOGGING_ENABLED) mClient.logInfo(LOG_TAG, "IME: finishComposingText()");
                 super.finishComposingText();
+                setComposing("");
 
                 sendTextToTerminal(getEditable());
                 getEditable().clear();
@@ -426,6 +484,7 @@ public final class TerminalView extends View {
                     mClient.logInfo(LOG_TAG, "IME: commitText(\"" + text + "\", " + newCursorPosition + ")");
                 }
                 super.commitText(text, newCursorPosition);
+                setComposing("");
 
                 if (mEmulator == null) return true;
 
@@ -504,6 +563,7 @@ public final class TerminalView extends View {
             }
 
         };
+        return mInput;
     }
 
     @Override
@@ -1359,6 +1419,8 @@ public final class TerminalView extends View {
                 postDelayed(mNextImageFrame, Math.max(MIN_IMAGE_FRAME_MS, imageFrameAt - SystemClock.uptimeMillis()));
             }
 
+            if (!mComposing.isEmpty()) mRenderer.renderComposing(mEmulator, canvas, mComposing, mScroll.getTopRow(), drawnOffsetPixels());
+
             // render the text selection handles
             renderTextSelection();
             drawScrollThumb(canvas);
@@ -1834,6 +1896,8 @@ public final class TerminalView extends View {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        getContext().getContentResolver().registerContentObserver(
+            Settings.Secure.getUriFor("selected_input_method_subtype"), false, mKeyboardLanguage);
 
         if (mTextSelectionCursorController != null) {
             getViewTreeObserver().addOnTouchModeChangeListener(mTextSelectionCursorController);
@@ -1843,6 +1907,7 @@ public final class TerminalView extends View {
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
+        getContext().getContentResolver().unregisterContentObserver(mKeyboardLanguage);
         stopScrolling();
         mThumbDragging = false;
         if (mRenderer != null) mRenderer.dropRows();

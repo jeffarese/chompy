@@ -964,6 +964,7 @@ private class ScreenSink(private val viewport: TerminalViewport, private val ter
     override fun answerOwn(prompt: ScreenPrompt, text: String) = sent { terminal?.answerOwn(prompt, text) }
 
     private inline fun sent(send: () -> Unit) {
+        viewport.terminalView.finishComposing()
         send()
         viewport.scrollToBottom()
     }

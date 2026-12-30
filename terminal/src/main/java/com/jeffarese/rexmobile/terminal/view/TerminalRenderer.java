@@ -154,6 +154,43 @@ public final class TerminalRenderer {
         if (cached) mRowCache.endFrame();
     }
 
+    /**
+     * Draw text still being composed over the cells from the cursor on, underlined, each character in the cells it will
+     * take once typed. Text too long for the rest of the row moves left, so its end stays in view.
+     */
+    public final void renderComposing(TerminalEmulator emulator, Canvas canvas, String text, int topRow, int offsetPx) {
+        final int[] palette = emulator.mColors.mCurrentColors;
+        final boolean reverse = emulator.isReverseVideo();
+        float width = 0;
+        for (int i = 0, n; i < text.length(); i += n) {
+            n = Character.charCount(text.codePointAt(i));
+            width += composingWidth(text, i, n);
+        }
+        final float y = mFontLineSpacingAndAscent + (emulator.getCursorRow() - topRow + 1) * mFontLineSpacing - offsetPx;
+        float x = Math.min(emulator.getCursorCol() * mFontWidth, emulator.mColumns * mFontWidth - width);
+        mTextPaint.setColor(palette[reverse ? TextStyle.COLOR_INDEX_FOREGROUND : TextStyle.COLOR_INDEX_BACKGROUND]);
+        canvas.drawRect(x, y - mFontLineSpacing, x + width, y, mTextPaint);
+        mTextPaint.setFakeBoldText(false);
+        mTextPaint.setTextSkewX(0);
+        mTextPaint.setUnderlineText(false);
+        mTextPaint.setStrikeThruText(false);
+        final int color = palette[reverse ? TextStyle.COLOR_INDEX_BACKGROUND : TextStyle.COLOR_INDEX_FOREGROUND];
+        mTextPaint.setColor(color);
+        drawLines(canvas, x, x + width, y, TextStyle.UNDERLINE_DASHED, false, color);
+        for (int i = 0, n; i < text.length(); i += n) {
+            n = Character.charCount(text.codePointAt(i));
+            final float cells = composingWidth(text, i, n);
+            canvas.drawText(text, i, i + n, x + (cells - mTextPaint.measureText(text, i, i + n)) / 2, y - mFontLineSpacingAndAscent, mTextPaint);
+            x += cells;
+        }
+    }
+
+    /** The width of the one or two cells a character takes, by the font: only the terminal knows it for sure. */
+    private float composingWidth(String text, int index, int chars) {
+        final float measured = mTextPaint.measureText(text, index, index + chars);
+        return measured < 0.01f ? 0 : measured > mFontWidth * 1.3f ? mFontWidth * 2 : mFontWidth;
+    }
+
     /** When an image a program animates next changes frame, in {@code SystemClock.uptimeMillis()}, or -1 if none does. */
     public long nextImageFrameAt() {
         return mImages.nextFrameAt();

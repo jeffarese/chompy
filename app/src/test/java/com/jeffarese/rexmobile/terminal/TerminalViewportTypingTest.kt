@@ -3,8 +3,11 @@ package com.jeffarese.rexmobile.terminal
 import android.graphics.Typeface
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.InputMethodSubtype
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import com.jeffarese.rexmobile.terminal.view.TestSession
@@ -61,6 +64,12 @@ class TerminalViewportTypingTest {
     private fun commit(text: String) {
         tv.onCreateInputConnection(EditorInfo()).commitText(text, 1)
         idle()
+    }
+
+    private fun language(tag: String): Int {
+        val imm = activity.get().getSystemService(InputMethodManager::class.java)
+        shadowOf(imm).setCurrentInputMethodSubtype(InputMethodSubtype.InputMethodSubtypeBuilder().setLanguageTag(tag).build())
+        return EditorInfo().also { tv.onCreateInputConnection(it) }.inputType
     }
 
     private fun kitty() = term.print("\u001b[>1u")
@@ -125,6 +134,36 @@ class TerminalViewportTypingTest {
         viewport.stickyAlt = true
         commit("b")
         assertEquals("\u0003c\u001b[99;5u\u001b[98;3u", typed)
+    }
+
+    @Test
+    fun aKeyboardThatComposesGetsATextField() {
+        val text = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        listOf("ja-JP", "zh-CN", "ko").forEach { assertEquals(it, text, language(it)) }
+        listOf("en-US", "de", "vi", "").forEach { assertEquals(it, InputType.TYPE_NULL, language(it)) }
+    }
+
+    @Test
+    fun composedTextIsTypedOnceItIsDone() {
+        language("ja-JP")
+        val input = tv.onCreateInputConnection(EditorInfo())
+        input.setComposingText("あ", 1)
+        input.setComposingText("あか", 1)
+        assertEquals("", typed)
+        input.commitText("赤", 1)
+        assertEquals("赤", typed)
+    }
+
+    @Test
+    fun theKeyBarsKeysGoAfterTextBeingComposed() {
+        language("ja-JP")
+        val input = tv.onCreateInputConnection(EditorInfo())
+        input.setComposingText("あ", 1)
+        tv.finishComposing()
+        viewport.sendKey(KeyEvent.KEYCODE_ENTER)
+        tv.finishComposing()
+        input.finishComposingText()
+        assertEquals("あ\r", typed)
     }
 
     @Test

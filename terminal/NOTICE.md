@@ -24,6 +24,8 @@ Changes from upstream:
   `TerminalRenderer` draws.
 - `TerminalRenderer` centers a character narrower than its two cells, as Chinese, Japanese and
   Korean ones are, where Termux stretches it to fill them.
+- While the keyboard's language is Chinese, Japanese or Korean, `TerminalView` is a text field to it, as Gboard
+  offers only a Latin layout otherwise, and `TerminalRenderer` draws the text being composed at the cursor.
 - `TerminalSession` no longer starts a local process through JNI. It is fed output from a Rex
   server and sends typed input back through a `RemoteInput`, and the remote terminal decides the
   size. Termux's `JNI.java` and its native process code are removed.
