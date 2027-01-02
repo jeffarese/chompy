@@ -1,16 +1,23 @@
 package com.jeffarese.rexmobile.ui
 
 import android.content.Context
+import android.graphics.Insets
+import android.view.WindowInsets
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.jeffarese.rexmobile.FakeRex
 import com.jeffarese.rexmobile.model.AppModel
@@ -23,11 +30,43 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h914dp-xxhdpi")
 class TerminalSheetsTest {
     @get:Rule val rule = createComposeRule()
+
+    @Test
+    fun switcherSettlesAfterAnUpwardFlingBelowATallStatusBar() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("hosts", Context.MODE_PRIVATE).edit().putString("list", "[]").commit()
+        val model = AppModel(context, FakeRex())
+        try {
+            rule.setContent { RexTheme { TerminalSwitcher(model, null, "Studio", {}, {}) } }
+            val top = with(rule.density) { 56.dp.roundToPx() }
+            rule.runOnIdle {
+                val insets = WindowInsets.Builder()
+                    .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, top, 0, 0))
+                    .build()
+                ShadowDialog.getLatestDialog().window!!.decorView.dispatchApplyWindowInsets(insets)
+            }
+            val title = rule.onNodeWithText("Switch terminal")
+            val restingTop = title.getUnclippedBoundsInRoot().top
+            // An empty list passes the whole fling to the sheet. Sample frames manually so a
+            // spring that never settles fails the assertion instead of hanging waitForIdle.
+            rule.mainClock.autoAdvance = false
+            rule.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp(durationMillis = 120) }
+            val positions = List(60) {
+                rule.mainClock.advanceTimeByFrame()
+                title.getUnclippedBoundsInRoot().top
+            }
+            positions.takeLast(10).forEach { assertEquals(restingTop, it) }
+        } finally {
+            rule.mainClock.autoAdvance = true
+            model.scope.cancel()
+        }
+    }
 
     @Test
     fun searchingIsLocalAndCopyUsesOnlyTheLineOnTheTappedCard() {
