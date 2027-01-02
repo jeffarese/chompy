@@ -101,6 +101,6 @@ class Themes(private val context: Context) {
         /** The app's own dark look, from before it had themes. */
         const val DEFAULT = "rex"
         const val DEFAULT_NAME = "Chompy"
-        const val DEFAULT_LIGHT = "sandstone"
+        const val DEFAULT_LIGHT = "eink-pure"
     }
 }

@@ -63,10 +63,7 @@ fun checkAddress(input: String): AddressCheck {
         return AddressCheck.Invalid("Use an https:// address, such as https://mac-rex.tail1234.ts.net")
     }
     val url = runCatching { ControlConnection.normalizeHostUrl(input) }.getOrNull()
-        ?: return AddressCheck.Invalid("That isn't an address. It looks like mac-rex.tail1234.ts.net")
-    if (url.startsWith("http://", ignoreCase = true) && !isPrivateHost(hostOf(url))) {
-        return AddressCheck.Invalid("Plain http:// works only for a Tailscale or local address. Use https:// for this one.")
-    }
+        ?: return AddressCheck.Invalid("That isn't an address. Try 192.168.50.67:7297 or mac-rex.tail1234.ts.net")
     return AddressCheck.Ok(url)
 }
 

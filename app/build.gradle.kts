@@ -21,7 +21,7 @@ val namedHosts: String? = findProperty("rex.defaultHosts") as String?
 val defaultHosts: String = namedHosts ?: localProps.getProperty("rex.defaultHosts", "")
 
 // Where release builds find their updates: the GitHub releases of rex.updateRepo, a public repository.
-val updateRepo: String = localProps.getProperty("rex.updateRepo", "jeffarese/chompy")
+val updateRepo: String = localProps.getProperty("rex.updateRepo", "Yujiangshan/chompy")
 
 // Release signing comes from keystore.properties (also untracked); without it, release builds use
 // the debug key so a sideloadable APK can still be produced. The play build is signed with the upload
@@ -36,11 +36,11 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.jeffarese.chompy"
+        applicationId = "com.jeffarese.chompy.eink"
         minSdk = 26
         targetSdk = 36
-        versionCode = 69
-        versionName = "0.5.20"
+        versionCode = 80
+        versionName = "0.5.20.12"
         buildConfigField("String", "DEFAULT_HOSTS", "\"${defaultHosts.replace("\"", "")}\"")
         // Only release builds update themselves: others are signed with another key, so couldn't.
         buildConfigField("String", "UPDATE_REPO", "\"\"")
@@ -176,6 +176,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-process:2.8.7")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // E-Ink preview only.
+    val media3 = "1.11.2"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-ui:$media3")
     // Scans a pairing code without the camera permission: Play services draws the scanner.
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     constraints {

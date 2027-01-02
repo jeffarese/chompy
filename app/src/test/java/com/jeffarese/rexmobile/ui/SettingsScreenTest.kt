@@ -146,12 +146,24 @@ class SettingsScreenTest {
     }
 
     @Test
+    fun joystickCanBeTunedOrSwitchedOff() {
+        show()
+        scrollTo("上下連移間隔").performClick()
+        rule.onNodeWithText("250 ms").performClick()
+        assertEquals(250, settings.joystick.value.verticalMs)
+        assertEquals(120, settings.joystick.value.horizontalMs)
+        scrollTo("四向搖桿").performClick()
+        assertFalse(settings.joystick.value.enabled)
+    }
+
+    @Test
     fun textSizeStepper() {
         show()
-        rule.onNodeWithText("13").assertExists()
+        val initial = com.jeffarese.rexmobile.terminal.TerminalViewport.DEFAULT_TEXT_SP.toInt()
+        rule.onNodeWithText(initial.toString()).assertExists()
         rule.onNodeWithContentDescription("Larger").performClick()
-        rule.onNodeWithText("14").assertExists()
-        assertEquals(14, settings.textSizeSp())
+        rule.onNodeWithText((initial + 1).toString()).assertExists()
+        assertEquals(initial + 1, settings.textSizeSp())
     }
 
     @Test

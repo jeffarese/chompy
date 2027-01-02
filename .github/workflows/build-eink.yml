@@ -1,0 +1,109 @@
+name: Build Chompy E-Ink APK
+
+on:
+  push:
+    branches: [ eink ]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: eink
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Accept Android SDK licenses and ensure SDK 36
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Download and embed LXGW WenKai Mono Medium
+        run: |
+          curl -fSL -o app/src/main/res/font/lxgw_wenkai_mono_medium.ttf \
+            "https://github.com/lxgw/LxgwWenKai/releases/download/v1.530/LXGWWenKaiMono-Medium.ttf"
+          ls -lh app/src/main/res/font/lxgw_wenkai_mono_medium.ttf
+
+      - name: Inject E-Ink Pure theme at build time
+        run: python3 scripts/inject-eink-theme.py
+
+      - name: Configure persistent E-Ink signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.EINK_KEYSTORE_B64 }}
+          KEYSTORE_PASS: ${{ secrets.EINK_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.EINK_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.EINK_KEY_PASS }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "Missing E-Ink signing key. Refusing to publish a debug-signed update."
+            exit 1
+          else
+            printf '%s' "$KEYSTORE_B64" | base64 -d > release-eink.p12
+            cat > keystore.properties <<EOF
+          storeFile=release-eink.p12
+          storePassword=$KEYSTORE_PASS
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASS
+          EOF
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Test E-Ink joystick, preview links, media checks and playback timeouts
+        run: ./gradlew :app:testDebugUnitTest --tests '*EinkMediaTapTest' --tests '*EinkPlaybackWatchTest' --tests '*EinkJoystickTest' --tests '*EinkMediaCheckTest' --no-daemon
+
+      - name: Build Release APK
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Clean signing material
+        if: always()
+        run: rm -f release-eink.p12 keystore.properties
+
+      - name: Read version and prepare APK
+        id: meta
+        run: |
+          VER=$(grep -m1 'versionName = ' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/chompy-eink-${VER}.apk"
+          ls -lh "dist/chompy-eink-${VER}.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chompy-eink-apk
+          path: dist/chompy-eink-${{ steps.meta.outputs.version }}.apk
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v${{ steps.meta.outputs.version }}"
+          APK="dist/chompy-eink-${{ steps.meta.outputs.version }}.apk"
+          gh release create "$TAG" "$APK" \
+            --target "$(git rev-parse HEAD)" \
+            --latest \
+            --title "Chompy E-Ink $TAG" \
+            --notes "Chompy E-Ink $TAG (coexists as Chompy E-Ink):
+          - LXGW WenKai Mono Medium font (matching Mac Rex)
+          - Pure black-on-white E-Ink Pure theme (#FFFFFF / #000000, 21:1 contrast)
+          - Auto high-contrast guard & soft light-gray bubbles (#E8E8E8) for dark-mode CLIs (Codex / Claude / agy)
+          - 四向搖桿可輕滑單步、按住連移、點按展開方向鍵。Settings → Key bar 可調整速度或還原原有按鍵
+          - 預覽媒體可重測內網連線及影音分段讀取，區分逾時、拒絕存取及清單空白
+          - 手機優先開啟影音、圖片和 HTML。缺少連結時重新查詢最近檔案，同名時可選資料夾
+          - 內建 Media3 ExoPlayer，支援串流緩衝、首幀逾時重試、停滯續播和瀏覽器備援
+          - 保留墨水屏底欄摺疊，整合上游中日韓輸入和手動開啟鍵盤設定
+          - Persistent release signature for seamless in-place & in-app self-updates"

@@ -347,6 +347,27 @@ fun SettingsScreen(model: AppModel, onBack: () -> Unit, onHosts: () -> Unit, onS
                         Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = Rex.textDim)
                     }
                     Divider()
+                    val stick by settings.joystick.flow.collectAsState()
+                    SwitchRow("四向搖桿", "在 Arrows 鍵上輕滑一步，按住連移，輕點展開方向鍵", stick.enabled) {
+                        settings.joystick.value = stick.copy(enabled = it)
+                    }
+                    if (stick.enabled) {
+                        Divider()
+                        ChoiceRow("按住後開始連移", stick.delayMs, listOf(250, 400, 600), label = { "$it ms" }) {
+                            settings.joystick.value = stick.copy(delayMs = it)
+                        }
+                        for (vertical in listOf(true, false)) {
+                            Divider()
+                            ChoiceRow(
+                                if (vertical) "上下連移間隔" else "左右連移間隔",
+                                if (vertical) stick.verticalMs else stick.horizontalMs,
+                                listOf(80, 120, 180, 250), label = { "$it ms" },
+                            ) {
+                                settings.joystick.value = if (vertical) stick.copy(verticalMs = it) else stick.copy(horizontalMs = it)
+                            }
+                        }
+                    }
+                    Divider()
                     SwitchRow("Haptic feedback", "A tick when you press keys and buttons", haptics) { settings.haptics.value = it }
                 }
             }

@@ -151,6 +151,87 @@ class RemoteTerminal(
     /** The terminal's current background color, including what the host or a program sets. */
     val terminalBackground: StateFlow<Int> = _terminalBackground
 
+    /** OSC-8 hyperlinks (label to URL) seen in the live stream, newest last. */
+    private val oscLinkLock = Any()
+    private val oscLinksMap = LinkedHashMap<String, String>()
+    private var oscCarry = ""
+
+    fun capturedOscLinks(includeFiles: Boolean = false): List<Pair<String, String>> = synchronized(oscLinkLock) {
+        oscLinksMap.entries.filter { includeFiles || !it.key.startsWith("file:", true) }
+            .map { it.value to it.key }.asReversed()
+    }
+
+    // A restored terminal snapshot may only contain styled cells. On a link
+    // tap, recover the OSC targets from Rex's formatted view of this block.
+    internal suspend fun previewScreen(): String = readScreen(_remoteSize.value?.columns).takeLast(64 * 1024)
+
+    private fun scanOsc8(bytes: ByteArray, offset: Int, length: Int) {
+        if (length <= 0) return
+        // Fast check: only decode chunk if ESC (0x1b) or an open carry buffer is present.
+        var hasEsc = oscCarry.isNotEmpty()
+        if (!hasEsc) {
+            val end = offset + length
+            for (i in offset until end) {
+                if (bytes[i] == 0x1b.toByte()) {
+                    hasEsc = true
+                    break
+                }
+            }
+        }
+        if (!hasEsc) return
+        val chunk = oscCarry + String(bytes, offset, length, Charsets.UTF_8)
+        oscCarry = ""
+        var i = 0
+        while (i < chunk.length) {
+            val start = chunk.indexOf("\u001b]8;", i)
+            if (start < 0) break
+            val semi2 = chunk.indexOf(';', start + 4)
+            if (semi2 < 0) {
+                oscCarry = chunk.substring(start).take(512)
+                break
+            }
+            val urlEndBel = chunk.indexOf('\u0007', semi2 + 1)
+            val urlEndSt = chunk.indexOf("\u001b\\", semi2 + 1)
+            val urlEnd: Int
+            val labelStart: Int
+            when {
+                urlEndBel >= 0 && (urlEndSt < 0 || urlEndBel < urlEndSt) -> {
+                    urlEnd = urlEndBel; labelStart = urlEndBel + 1
+                }
+                urlEndSt >= 0 -> {
+                    urlEnd = urlEndSt; labelStart = urlEndSt + 2
+                }
+                else -> {
+                    oscCarry = chunk.substring(start).take(1024)
+                    break
+                }
+            }
+            val url = chunk.substring(semi2 + 1, urlEnd).trim()
+            if (url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true) || url.startsWith("file:/", true)) {
+                val close = chunk.indexOfAny(listOf("\u001b]8;", "\u001b[0m", "\r", "\n"), labelStart)
+                if (close < 0) {
+                    oscCarry = chunk.substring(start).take(2048)
+                    break
+                }
+                val rawLabel = chunk.substring(labelStart, close)
+                    .replace(Regex("\u001b\\[[0-9;?]*[ -/]*[@-~]"), "")
+                    .trim()
+                val label = rawLabel.ifBlank { url.substringAfterLast('/') }
+                synchronized(oscLinkLock) {
+                    oscLinksMap.remove(url)
+                    oscLinksMap[url] = label
+                    while (oscLinksMap.size > 30) {
+                        val first = oscLinksMap.keys.firstOrNull() ?: break
+                        oscLinksMap.remove(first)
+                    }
+                }
+                i = close
+            } else {
+                i = labelStart
+            }
+        }
+    }
+
     var view: TerminalView? = null
         set(value) {
             field?.setWheelSink(null)
@@ -286,6 +367,7 @@ class RemoteTerminal(
             }.let { }
             override fun onOutput(bytes: ByteArray, offset: Int, length: Int) {
                 lastByteAt = SystemClock.uptimeMillis()
+                scanOsc8(bytes, offset, length)
                 val wait: Boolean
                 synchronized(pending) {
                     pending.write(bytes, offset, length)

@@ -447,7 +447,7 @@ class TerminalViewport(context: Context, typeface: Typeface) : FrameLayout(conte
 
     companion object {
         /** Phone-mode text sizes in sp: where it starts, and the range pinching and Settings keep to. */
-        const val DEFAULT_TEXT_SP = 13f
+        const val DEFAULT_TEXT_SP = 15f
         const val MIN_TEXT_SP = 5f
         const val MAX_TEXT_SP = 24f
 

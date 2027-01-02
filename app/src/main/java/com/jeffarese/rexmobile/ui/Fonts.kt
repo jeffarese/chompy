@@ -21,7 +21,12 @@ import com.jeffarese.rexmobile.R
  * failing the app. Each is built once, whichever thread asks first, while the others wait for it.
  */
 object RexFonts {
-    private val SYMBOLS = intArrayOf(R.font.noto_sans_symbols2, R.font.noto_sans_symbols, R.font.noto_sans_math)
+    private val SYMBOLS = intArrayOf(
+        R.font.jetbrains_mono,
+        R.font.noto_sans_symbols2,
+        R.font.noto_sans_symbols,
+        R.font.noto_sans_math,
+    )
 
     @Volatile private var app: Context? = null
     /** The font files, read once for both typefaces: together they come to about 7 MB. */
@@ -48,9 +53,9 @@ object RexFonts {
 
     /** For Compose: regular and bold, with the symbol fonts when there are custom fallbacks. */
     fun monoFamily(): FontFamily = mono?.let { FontFamily(it) }
-        ?: FontFamily(Font(R.font.jetbrains_mono), Font(R.font.jetbrains_mono_bold, FontWeight.Bold))
+        ?: FontFamily(Font(R.font.lxgw_wenkai_mono_medium))
 
-    private fun plain(): Typeface? = app?.let { ctx -> runCatching { ResourcesCompat.getFont(ctx, R.font.jetbrains_mono) }.getOrNull() }
+    private fun plain(): Typeface? = app?.let { ctx -> runCatching { ResourcesCompat.getFont(ctx, R.font.lxgw_wenkai_mono_medium) }.getOrNull() }
 
     private fun build(bold: Boolean): Typeface? {
         if (Build.VERSION.SDK_INT < 29) return null
@@ -77,8 +82,8 @@ object RexFonts {
     private class Files(res: Resources) {
         private fun font(res: Resources, id: Int, weight: Int = 400) = android.graphics.fonts.Font.Builder(res, id).setWeight(weight).build()
 
-        private val regular = font(res, R.font.jetbrains_mono)
-        private val bold = font(res, R.font.jetbrains_mono_bold, 700)
+        private val regular = font(res, R.font.lxgw_wenkai_mono_medium)
+        private val bold = font(res, R.font.lxgw_wenkai_mono_medium, 700)
         private val symbols = SYMBOLS.map { android.graphics.fonts.FontFamily.Builder(font(res, it)).build() }
 
         fun typeface(withBold: Boolean): Typeface {

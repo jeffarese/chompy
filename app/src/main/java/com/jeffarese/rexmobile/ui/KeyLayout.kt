@@ -12,13 +12,13 @@ internal data class KeyLayout(val front: List<String>, val extra: List<String>)
  * The single Arrows preference supplies the four individual keys in agent panes.
  * Preserve custom pins, hidden keys, and the order of the remaining keys in the pad.
  */
-internal fun keyLayout(profile: KeyProfile, keys: List<String>, shiftTab: Boolean, slots: Int): KeyLayout {
+internal fun keyLayout(profile: KeyProfile, keys: List<String>, shiftTab: Boolean, slots: Int, joystick: Boolean = false): KeyLayout {
     val shown = keys.filter { shiftTab || it != BACK_TAB }
     if (profile == KeyProfile.TERMINAL) return KeyLayout(shown.take(slots), shown.drop(slots))
 
     val custom = keys != DEFAULT_KEY_BAR_IDS
     val pins = if (custom) shown.take(2) else emptyList()
-    val expanded = KEY_ARROWS in shown && KEY_ARROWS !in pins
+    val expanded = !joystick && KEY_ARROWS in shown && KEY_ARROWS !in pins
     val available = shown.flatMap {
         if (expanded && it == KEY_ARROWS) listOf("↑", "↓", "←", "→") else listOf(it)
     }.distinct()
@@ -31,6 +31,7 @@ internal fun keyLayout(profile: KeyProfile, keys: List<String>, shiftTab: Boolea
         addAll(pins)
         if (!custom) add("esc")
         add(action)
+        if (joystick) add(KEY_ARROWS)
         addAll(listOf("↑", "↓", "⏎", "tab", "←", "→"))
         addAll(available)
     }.map { if (action == MODE && it == BACK_TAB) MODE else it }.distinct()

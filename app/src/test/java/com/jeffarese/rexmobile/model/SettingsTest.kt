@@ -22,8 +22,8 @@ class SettingsTest {
     @Test
     fun defaultsAreHowTheAppBehavedBefore() {
         val s = Settings(context, prefs)
-        assertEquals(px(13f), s.textSizePx.value)
-        assertEquals(13, s.textSizeSp())
+        assertEquals(px(15f), s.textSizePx.value)
+        assertEquals(15, s.textSizeSp())
         assertTrue(s.phoneMode.value)
         assertEquals(KeepScreenOn.WORKING, s.keepScreenOn.value)
         assertFalse(s.openKeyboardManually.value)
@@ -100,9 +100,9 @@ class SettingsTest {
     fun textSizeStepsByWholeSpWithinTheTerminalsRange() {
         val s = Settings(context, prefs)
         s.stepTextSize(1)
-        assertEquals(px(14f), s.textSizePx.value)
+        assertEquals(px(16f), s.textSizePx.value)
         s.stepTextSize(-3)
-        assertEquals(px(11f), s.textSizePx.value)
+        assertEquals(px(13f), s.textSizePx.value)
         s.stepTextSize(100)
         assertEquals(s.maxTextPx, s.textSizePx.value)
         assertEquals(24, s.textSizeSp())

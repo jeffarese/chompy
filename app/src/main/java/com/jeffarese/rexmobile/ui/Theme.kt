@@ -224,9 +224,9 @@ private val typography = Typography(
     titleMedium = base.titleMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 17.sp),
     // Text takes bodyLarge's line height and letter spacing even where it sets its own size. Relative to the
     // font, they scale with it: a fixed 24sp line spaced 13sp subtitles almost double.
-    bodyLarge = base.bodyLarge.copy(fontSize = 16.sp, lineHeight = 1.38.em, letterSpacing = 0.2.sp),
-    bodyMedium = base.bodyMedium.copy(fontSize = 14.sp, lineHeight = 1.38.em, letterSpacing = 0.2.sp),
-    bodySmall = base.bodySmall.copy(lineHeight = 1.38.em, letterSpacing = 0.2.sp),
+    bodyLarge = base.bodyLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium, lineHeight = 1.38.em, letterSpacing = 0.2.sp),
+    bodyMedium = base.bodyMedium.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium, lineHeight = 1.38.em, letterSpacing = 0.2.sp),
+    bodySmall = base.bodySmall.copy(fontWeight = FontWeight.Medium, lineHeight = 1.38.em, letterSpacing = 0.2.sp),
     labelLarge = base.labelLarge.copy(fontWeight = FontWeight.Medium),
 )
 

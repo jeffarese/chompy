@@ -1,6 +1,7 @@
 package com.jeffarese.rexmobile.ui
 
 import android.view.KeyEvent
+import com.jeffarese.rexmobile.model.JoystickSettings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -176,6 +177,7 @@ internal fun KeyBar(
     onExpand: () -> Unit = {},
     agentActions: (@Composable () -> Unit)? = null,
     showActions: Boolean = false,
+    joystick: JoystickSettings = JoystickSettings(enabled = false),
 ) {
     val haptics = rememberViewHaptics()
     val mods = controls.modifiers
@@ -203,7 +205,7 @@ internal fun KeyBar(
         }
     }
     @Composable
-    fun cap(id: String, modifier: Modifier, wide: Boolean = false) = key(id) {
+    fun standardCap(id: String, modifier: Modifier, wide: Boolean) = key(id) {
         val k = KEYS_BY_ID.getValue(id)
         val active = when (k.special) {
             Special.SHIFT -> mods.shift
@@ -247,6 +249,14 @@ internal fun KeyBar(
     }
 
     @Composable
+    fun cap(id: String, modifier: Modifier, wide: Boolean = false) {
+        if (id == KEY_ARROWS && joystick.enabled) {
+            EinkJoystick(modifier, controls, joystick, enabled, keypad.panel == Panel.ARROWS,
+                onTap = { toggle(Panel.ARROWS) }) { arrow -> press(KEYS_BY_ID.getValue(arrow)) }
+        } else standardCap(id, modifier, wide)
+    }
+
+    @Composable
     fun keyboard() {
         IconButton(onClick = { keypad.close(); (onOpenKeyboard ?: onToggleTyping)() }) {
             Icon(
@@ -268,7 +278,9 @@ internal fun KeyBar(
         // Reserve enough room for Questions before adding less frequent keys.
         val reserve = if (profile == KeyProfile.CODEX && room >= 288.dp) 40.dp else 0.dp
         val slots = ((room - reserve).value / 48).toInt().coerceIn(3, 10)
-        val layout = remember(profile, keys, shiftTab, slots) { keyLayout(profile, keys, shiftTab, slots) }
+        val layout = remember(profile, keys, shiftTab, slots, joystick.enabled) {
+            keyLayout(profile, keys, shiftTab, slots, joystick.enabled)
+        }
         val hasMore = agentActions != null || layout.extra.isNotEmpty() || onToggleStrip != null || compact
         val panel: (@Composable () -> Unit)? = when {
             keypad.panel == Panel.ARROWS -> ({

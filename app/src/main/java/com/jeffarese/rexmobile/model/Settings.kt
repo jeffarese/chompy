@@ -56,6 +56,9 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
     /** The terminal's top bar folded to one thin line, giving the terminal its room. */
     val terminalHeaderCollapsed = bool(TERMINAL_HEADER_COLLAPSED, false)
 
+    /** The terminal's bottom input panel folded to one thin line, giving maximum reading room on E-Ink. */
+    val terminalFooterCollapsed = bool(TERMINAL_FOOTER_COLLAPSED, false)
+
     /** Typing straight into a terminal, only the key bar's keyboard button opens the keyboard: not a tap, nor another pane. */
     val openKeyboardManually = bool(OPEN_KEYBOARD_MANUALLY, false)
 
@@ -68,7 +71,7 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
 
     /** Dark, light, or as the phone is: which of [themeDark] and [themeLight] the app wears. */
     val appearance = Setting(
-        prefs.getString(APPEARANCE, null)?.let { s -> Appearance.entries.firstOrNull { it.name == s } } ?: Appearance.DARK,
+        prefs.getString(APPEARANCE, null)?.let { s -> Appearance.entries.firstOrNull { it.name == s } } ?: Appearance.LIGHT,
     ) { prefs.edit().putString(APPEARANCE, it.name).apply() }
 
     /** The theme while dark, by its Rex id, or [Themes.DEFAULT] for the app's own look. */
@@ -98,6 +101,8 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
 
     /** The key bar's keys in the order the user put them; keys missing from it go after, in the bar's own order. */
     val keyOrder = list(KEY_ORDER)
+
+    internal val joystick = joystickSetting(prefs)
 
     val agentKeys = bool("agent_keys", true)
 
@@ -210,6 +215,7 @@ class Settings(context: Context, private val prefs: SharedPreferences) {
         const val TEXT_SIZE = "phone_text_px"
         const val PHONE_MODE = "phone_mode"
         const val TERMINAL_HEADER_COLLAPSED = "terminal_header_collapsed"
+        const val TERMINAL_FOOTER_COLLAPSED = "terminal_footer_collapsed"
         const val OPEN_KEYBOARD_MANUALLY = "open_keyboard_manually"
         const val CLAUDE_STRIP_SHOWN = "claude_strip_shown"
         const val KEEP_SCREEN_ON = "keep_screen_on"

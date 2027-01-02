@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
@@ -88,6 +90,7 @@ import com.jeffarese.rexmobile.rex.RemoteListing
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 
 /** What the viewer shows of an opened file. */
 private sealed interface Opened {
@@ -96,6 +99,7 @@ private sealed interface Opened {
     data class Loading(override val name: String, override val path: String) : Opened
     data class Code(override val name: String, override val path: String, val size: Long, val text: String, val lines: List<AnnotatedString>, val cut: Boolean) : Opened
     data class Picture(override val name: String, override val path: String, val size: Long, val bitmap: Bitmap) : Opened
+    data class Media(override val name: String, override val path: String, val size: Long, val file: File) : Opened
     data class Cannot(override val name: String, override val path: String, val why: String) : Opened
 }
 
@@ -236,10 +240,13 @@ internal fun crumbsOf(here: String, home: String): List<Pair<String, String>> {
 @Composable
 internal fun EntryRow(e: RemoteEntry, onClick: () -> Unit) {
     val lang = if (e.file) langOf(e.name) else null
-    val picture = e.file && e.name.substringAfterLast('.', "").lowercase() in PICTURES
+    val ext = e.name.substringAfterLast('.', "").lowercase()
+    val picture = e.file && ext in PICTURES
+    val media = e.file && ext in EINK_AV_EXTS
     val tint = when {
         !e.file -> Rex.accent
         picture -> PICTURE_BADGE
+        media -> Rex.text
         lang!!.plain -> Rex.textDim
         else -> lang.badge
     }
@@ -254,6 +261,7 @@ internal fun EntryRow(e: RemoteEntry, onClick: () -> Unit) {
                 when {
                     !e.file -> Icons.Outlined.Folder
                     picture -> Icons.Outlined.Image
+                    media -> Icons.Outlined.PlayCircle
                     lang!!.plain -> Icons.AutoMirrored.Outlined.InsertDriveFile
                     else -> Icons.Outlined.Code
                 },
@@ -268,6 +276,7 @@ internal fun EntryRow(e: RemoteEntry, onClick: () -> Unit) {
                 when {
                     !e.file -> null
                     picture -> "Image"
+                    media -> "Media"
                     else -> lang!!.name
                 },
                 if (e.symlink) "link" else null,
@@ -284,7 +293,7 @@ private fun FileViewer(o: Opened, files: RemoteFiles, onClose: () -> Unit, onLoa
     val lang = remember(o.name) { langOf(o.name) }
     if (o is Opened.Loading) {
         val colors = syntaxColors(Rex.palette.dark)
-        LaunchedEffect(o.path) { onLoaded(load(files, o, lang, colors)) }
+        LaunchedEffect(o.path) { onLoaded(load(files, o, lang, colors, context.cacheDir)) }
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -297,6 +306,7 @@ private fun FileViewer(o: Opened, files: RemoteFiles, onClose: () -> Unit, onLoa
                         if (o.cut) "first ${size(MAX_TEXT_BYTES.toLong())}" else null,
                     ).joinToString(" · ")
                     is Opened.Picture -> "${size(o.size)} · ${o.bitmap.width} × ${o.bitmap.height}"
+                    is Opened.Media -> size(o.size)
                     else -> null
                 }
                 if (sub != null) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -327,6 +337,7 @@ private fun FileViewer(o: Opened, files: RemoteFiles, onClose: () -> Unit, onLoa
                 Text(o.why, color = Rex.textDim, fontSize = 14.sp)
             }
             is Opened.Picture -> PictureView(o.bitmap, o.name)
+            is Opened.Media -> EinkVideoPlayer(Uri.fromFile(o.file), onOpenExternal = null)
             is Opened.Code -> CodeView(o.lines, wrap, syntaxColors(Rex.palette.dark).plain)
         }
     }
@@ -385,13 +396,22 @@ private fun PictureView(bitmap: Bitmap, name: String) {
 }
 
 /** Read the file and make it something to show. */
-private suspend fun load(files: RemoteFiles, o: Opened, lang: Lang, colors: SyntaxColors): Opened = try {
+private suspend fun load(files: RemoteFiles, o: Opened, lang: Lang, colors: SyntaxColors, cacheDir: File): Opened = try {
     val ext = o.name.substringAfterLast('.', "").lowercase()
     if (ext in PICTURES) {
         val f = files.read(o.path, MAX_PICTURE_BYTES)
         if (f.truncated) Opened.Cannot(o.name, o.path, "This picture is over ${size(MAX_PICTURE_BYTES.toLong())}, too big to show here.")
         else withContext(Dispatchers.Default) { decodePicture(f.bytes) }?.let { Opened.Picture(o.name, o.path, f.size, it) }
             ?: Opened.Cannot(o.name, o.path, "Couldn't read this picture.")
+    } else if (ext in EINK_AV_EXTS) {
+        val f = files.read(o.path, MAX_MEDIA_BYTES)
+        if (f.truncated) Opened.Cannot(o.name, o.path, "This media file is over ${size(MAX_MEDIA_BYTES.toLong())}. Use rex-media-link (18790) for streaming.")
+        else withContext(Dispatchers.IO) {
+            val dir = File(cacheDir, "eink_media").apply { mkdirs() }
+            val out = File(dir, "browse_${o.path.hashCode()}.$ext")
+            out.writeBytes(f.bytes)
+            Opened.Media(o.name, o.path, f.size, out)
+        }
     } else {
         val f = files.read(o.path, MAX_TEXT_BYTES)
         if (looksBinary(f.bytes)) Opened.Cannot(o.name, o.path, "This file isn't text (${size(f.size)}), so there's nothing to show here.")
@@ -445,5 +465,6 @@ private fun copyText(context: Context, text: String) {
 
 private const val MAX_TEXT_BYTES = 1024 * 1024
 private const val MAX_PICTURE_BYTES = 20 * 1024 * 1024
+private const val MAX_MEDIA_BYTES = 64 * 1024 * 1024
 private val PICTURES = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif")
 private val PICTURE_BADGE = Color(0xFFE879F9)

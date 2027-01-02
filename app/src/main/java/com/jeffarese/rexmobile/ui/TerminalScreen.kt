@@ -72,6 +72,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -262,11 +263,15 @@ private fun ActiveTerminal(
     val settings = model.settings
     val phoneMode by settings.phoneMode.flow.collectAsState()
     val headerCollapsed by settings.terminalHeaderCollapsed.flow.collectAsState()
+    val footerCollapsed by settings.terminalFooterCollapsed.flow.collectAsState()
     val manualKeyboard by settings.openKeyboardManually.flow.collectAsState()
     var directTyping by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var menuLinks by remember { mutableStateOf(emptyList<String>()) }
+    var menuOscLinks by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
+    var menuMediaPaths by remember { mutableStateOf(emptyList<String>()) }
+    var recentMedia by remember(conn.config.url) { mutableStateOf(emptyList<RecentMediaItem>()) }
     var linksDialog by remember { mutableStateOf<List<String>?>(null) }
     var commandsSheet by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
@@ -438,6 +443,8 @@ private fun ActiveTerminal(
     var scrolledBack by remember { mutableStateOf(false) }
     viewport.onScrollbackChanged = { scrolledBack = it > 0 }
     LaunchedEffect(terminal) { scrolledBack = false }
+    // Remember the CLI's bottom input/status footer height while collapsed so the PTY size never jitters.
+    var hiddenCliRows by remember(blockId) { mutableIntStateOf(0) }
 
     val controls = remember(terminal) { TerminalControls(ScreenSink(viewport, terminal), modifiers) }
     val commandsOverlay = remember { CommandsOverlay() }
@@ -494,6 +501,25 @@ private fun ActiveTerminal(
         else -> null
     }
     val agentPane = Agent.from(program) != null || isCodex || isClaude || meta?.statuses?.isNotEmpty() == true
+    val hasBlockingUi = info.value.prompt != null || info.value.survey != null || info.value.picker != null
+    LaunchedEffect(footerCollapsed, phoneMode, hasBlockingUi, terminal, agentPane, syncing, live, info.value.footerModel, info.value.claudeMode, info.value.codexEffort) {
+        if (!footerCollapsed || !phoneMode || hasBlockingUi) {
+            hiddenCliRows = 0
+        } else if (hiddenCliRows == 0 && terminal != null && !syncing) {
+            val detected = detectCliFooterRows(terminal, agentPane)
+            if (detected > 0) {
+                hiddenCliRows = detected
+            } else {
+                delay(350)
+                val retry = detectCliFooterRows(terminal, agentPane)
+                if (retry > 0) hiddenCliRows = retry
+            }
+        }
+    }
+    DisposableEffect(viewport, hiddenCliRows) {
+        viewport.terminalView.setHiddenBottomRows(hiddenCliRows)
+        onDispose { viewport.terminalView.setHiddenBottomRows(0) }
+    }
 
     Box(Modifier.fillMaxSize().onGloballyPositioned { placed[0] = it }) {
         TerminalColumn(overview, touched) {
@@ -545,6 +571,17 @@ private fun ActiveTerminal(
                         )
                     }
                 }
+                IconButton(
+                    onClick = {
+                        menuLinks = terminal?.let(::screenLinks).orEmpty()
+                        menuOscLinks = terminal?.capturedOscLinks().orEmpty()
+                        menuMediaPaths = terminal?.let(::screenMediaPaths).orEmpty()
+                        linksDialog = menuLinks
+                    },
+                    modifier = Modifier.width(42.dp),
+                ) {
+                    Icon(Icons.Outlined.PlayCircle, "預覽媒體", tint = Rex.textDim, modifier = Modifier.size(20.dp))
+                }
                 IconButton(onClick = ::openOverview, enabled = blockId != null, modifier = Modifier.width(42.dp)) {
                     Icon(Icons.Outlined.GridView, "All tabs", tint = Rex.textDim, modifier = Modifier.size(20.dp))
                 }
@@ -555,6 +592,8 @@ private fun ActiveTerminal(
                 Box {
                     DiscButton(Icons.Outlined.MoreVert, "More") {
                         menuLinks = terminal?.let(::screenLinks).orEmpty()
+                        menuOscLinks = terminal?.capturedOscLinks().orEmpty()
+                        menuMediaPaths = terminal?.let(::screenMediaPaths).orEmpty()
                         menu = true
                     }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -577,8 +616,21 @@ private fun ActiveTerminal(
                             trailingIcon = { if (phoneMode) Icon(Icons.Outlined.Check, "On", tint = Rex.accent) },
                             onClick = { menu = false; settings.phoneMode.value = !phoneMode },
                         )
+                        DropdownMenuItem(
+                            text = { Text("收起底部輸入欄") },
+                            trailingIcon = { if (footerCollapsed) Icon(Icons.Outlined.Check, "On", tint = Rex.accent) },
+                            onClick = {
+                                menu = false
+                                val next = !footerCollapsed
+                                settings.terminalFooterCollapsed.value = next
+                                if (next) {
+                                    focusManager.clearFocus()
+                                    viewport.hideKeyboard()
+                                }
+                            },
+                        )
                         if (!phoneMode) DropdownMenuItem(text = { Text("Reset zoom") }, onClick = { menu = false; viewport.resetZoom() })
-                        if (menuLinks.isNotEmpty()) DropdownMenuItem(text = { Text("Open link…") }, onClick = {
+                        if (menuLinks.isNotEmpty() || menuMediaPaths.isNotEmpty()) DropdownMenuItem(text = { Text("預覽媒體 / 連結…") }, onClick = {
                             menu = false
                             linksDialog = menuLinks
                         })
@@ -739,38 +791,50 @@ private fun ActiveTerminal(
 
             // Input
             val inputPane = blockId?.let { PaneId(conn.id, it) }
-            InputPanel(
-                pane = inputPane,
-                model = model,
-                controls = controls,
-                info = info,
-                isClaude = isClaude,
-                isCodex = isCodex,
-                program = program,
-                hasActivity = meta?.hasAgentTurn == true,
-                agentBlocked = status?.state == "blocked",
-                working = working,
-                directTyping = directTyping,
-                hint = when {
-                    noteInBox -> "Ask Claude about the note…"
-                    agentPane -> "Message ${displayProgram(meta).ifBlank { "the agent" }}…"
-                    else -> "Run a command…"
-                },
-                onPaste = {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let(controls::paste)
-                },
-                onToggleTyping = { directTyping = !directTyping },
-                // With a hardware keyboard there may be none to open, so the button still goes back to the message box.
-                onOpenKeyboard = if (directTyping && manualKeyboard && !imeVisible && !hardwareKeyboard) viewport::showKeyboard else null,
-                overlay = commandsOverlay,
-                waiting = waiting,
-                shell = !agentPane && !isClaude,
-                composerFocus = composerFocus,
-                onTyped = touched,
-                directTyped = directTyped,
-                attachments = attachments,
-            )
+            if (footerCollapsed) {
+                CollapsedFooter(
+                    draft = inputPane?.let { model.drafts[it] }.orEmpty(),
+                    working = working,
+                    onExpand = { settings.terminalFooterCollapsed.value = false },
+                )
+            } else {
+                InputPanel(
+                    pane = inputPane,
+                    model = model,
+                    controls = controls,
+                    info = info,
+                    isClaude = isClaude,
+                    isCodex = isCodex,
+                    program = program,
+                    hasActivity = meta?.hasAgentTurn == true,
+                    agentBlocked = status?.state == "blocked",
+                    working = working,
+                    directTyping = directTyping,
+                    hint = when {
+                        noteInBox -> "Ask Claude about the note…"
+                        agentPane -> "Message ${displayProgram(meta).ifBlank { "the agent" }}…"
+                        else -> "Run a command…"
+                    },
+                    onPaste = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let(controls::paste)
+                    },
+                    onToggleTyping = { directTyping = !directTyping },
+                    onOpenKeyboard = if (directTyping && manualKeyboard && !imeVisible && !hardwareKeyboard) viewport::showKeyboard else null,
+                    overlay = commandsOverlay,
+                    waiting = waiting,
+                    shell = !agentPane && !isClaude,
+                    composerFocus = composerFocus,
+                    onTyped = touched,
+                    directTyped = directTyped,
+                    attachments = attachments,
+                    onCollapse = {
+                        focusManager.clearFocus()
+                        viewport.hideKeyboard()
+                        settings.terminalFooterCollapsed.value = true
+                    },
+                )
+            }
         }
         if (overview && blockId != null) {
             val hosts by model.hostStates.collectAsState()
@@ -847,7 +911,20 @@ private fun ActiveTerminal(
             onDismiss = { output = null },
         )
     }
-    linksDialog?.let { links -> LinksDialog(links, context, onDismiss = { linksDialog = null }) }
+    EinkTerminalPreview(viewport, terminal, conn.config.url, remoteFiles, isCodex) { recentMedia = it }
+    linksDialog?.let { links ->
+        EinkLinksAndMediaDialog(
+            links = links,
+            oscLinks = menuOscLinks,
+            mediaPaths = menuMediaPaths,
+            initialRecent = recentMedia,
+            hostUrl = conn.config.url,
+            remoteFiles = remoteFiles,
+            context = context,
+            onRecentLoaded = { recentMedia = it },
+            onDismiss = { linksDialog = null },
+        )
+    }
     if (commandsSheet && info.value.detectedCommands.isNotEmpty()) {
         DetectedCommandsSheet(
             commands = info.value.detectedCommands,
@@ -1167,6 +1244,7 @@ internal fun InputPanel(
     program: String = "",
     hasActivity: Boolean = false,
     agentBlocked: Boolean = false,
+    onCollapse: (() -> Unit)? = null,
 ) = key(pane) {
     // Recreate the editor as well as the saved draft. A focused input field can otherwise
     // retain text or deliver a pending edit to the newly selected pane.
@@ -1304,6 +1382,7 @@ internal fun InputPanel(
 
     Column(Modifier.fillMaxWidth().background(Rex.surface).imePadding().navigationBarsPadding()) {
         HorizontalDivider(thickness = 0.5.dp, color = Rex.divider)
+        if (onCollapse != null && rise < 0.05f) FooterCollapseHandle(onCollapse)
         RisingComposer(rise, bar = {
             if (suggestions != null && !suggestionsOver) {
                 SlashSuggestions(suggestions, sendEnabled = sendEnabled, expanded = commandsShown, onExpand = toggleCommands, onPick = ::pick)
@@ -1372,8 +1451,9 @@ internal fun InputPanel(
                     }, onDismiss = { picker = null })
                 } else key(controls, agent) { AgentSelector(agent, effort, info, controls) { picker = null } }
             }
-            Box(Modifier.swipesVertically(onUp = { raise(true) }, onDown = { raised = false })) {
+            Box(Modifier.swipesVertically(onUp = { raise(true) }, onDown = { if (raised) raised = false else onCollapse?.invoke() })) {
                 KeyBar(
+                    joystick = model.settings.joystick.flow.collectAsState().value,
                     agentActions = actions,
                     showActions = !started,
                     controls = controls, directTyping = directTyping, onPaste = onPaste, onToggleTyping = onToggleTyping,

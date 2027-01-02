@@ -201,7 +201,7 @@ class ControlConnection(
          */
         fun normalizeHostUrl(input: String): String {
             var s = input.trim().trimEnd('/')
-            if (!Regex("^[a-z][a-z0-9+.-]*://", RegexOption.IGNORE_CASE).containsMatchIn(s)) s = "https://$s"
+            if (!Regex("^[a-z][a-z0-9+.-]*://", RegexOption.IGNORE_CASE).containsMatchIn(s)) s = "${EinkDirectHost.defaultSchemeFor(s)}$s"
             s = s.replaceFirst(Regex("^wss:", RegexOption.IGNORE_CASE), "https:")
                 .replaceFirst(Regex("^ws:", RegexOption.IGNORE_CASE), "http:")
             val uri = java.net.URI(s)
@@ -217,10 +217,7 @@ class ControlConnection(
          * The URLs to try for a normalized [url]: an https one without a port is tried on 7297 too,
          * where Tailscale Serve publishes Rex on Linux servers, as Rex's own apps do.
          */
-        fun urlsToTry(url: String): List<String> =
-            if (url.startsWith("https://", ignoreCase = true) && ':' !in url.substringAfter("://").substringAfterLast(']')) {
-                listOf(url, "$url:7297")
-            } else listOf(url)
+        fun urlsToTry(url: String): List<String> = EinkDirectHost.urlsToTry(url)
     }
 }
 

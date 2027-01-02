@@ -66,6 +66,7 @@ import com.jeffarese.rexmobile.rex.RemoteHost
 import com.jeffarese.rexmobile.ui.onboarding.AddressCheck
 import com.jeffarese.rexmobile.ui.onboarding.AddressKeyboard
 import com.jeffarese.rexmobile.ui.onboarding.checkAddress
+import com.jeffarese.rexmobile.ui.onboarding.isTailnetAddress
 import com.jeffarese.rexmobile.ui.onboarding.scanPairingCode
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -146,19 +147,19 @@ fun HostsScreen(model: AppModel, onBack: () -> Unit) {
                     }
                 }
             }
-            if (tailnetState !is TailnetState.On && tailscaleApp != Tailscale.ON) item("tailscale") {
+            val needsTailscale = hosts.isEmpty() || hosts.any { isTailnetAddress(it.url) }
+            if (needsTailscale && tailnetState !is TailnetState.On && tailscaleApp != Tailscale.ON) item("tailscale") {
                 Column(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Rex.surface).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("Connect this phone to Tailscale", color = Rex.text, fontWeight = FontWeight.Medium)
+                    Text("Connect this phone to Tailscale (optional)", color = Rex.text, fontWeight = FontWeight.Medium)
                     TailscaleSignIn(model.tailnet, tailscaleApp)
                 }
             }
             item("about") {
                 Text(
-                    "Each host is a Rex server serving over Tailscale (rex server tailscale on). This phone must be on the same " +
-                        "tailnet, signed in to Tailscale here or in its app as the same user, unless the server allows other members.",
+                    "Connect directly over LAN / EasyTier (e.g. 192.168.50.67:7297, no Tailscale needed) or over Tailscale (*.ts.net).",
                     color = Rex.textFaint, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
