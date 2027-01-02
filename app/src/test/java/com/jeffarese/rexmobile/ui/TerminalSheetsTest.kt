@@ -2,10 +2,12 @@ package com.jeffarese.rexmobile.ui
 
 import android.content.Context
 import android.graphics.Insets
+import android.view.View
 import android.view.WindowInsets
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -43,12 +45,19 @@ class TerminalSheetsTest {
         context.getSharedPreferences("hosts", Context.MODE_PRIVATE).edit().putString("list", "[]").commit()
         val model = AppModel(context, FakeRex())
         try {
-            rule.setContent { RexTheme { TerminalSwitcher(model, null, "Studio", {}, {}) } }
+            lateinit var activityView: View
+            rule.setContent {
+                activityView = LocalView.current
+                RexTheme { TerminalSwitcher(model, null, "Studio", {}, {}) }
+            }
             val top = with(rule.density) { 56.dp.roundToPx() }
             rule.runOnIdle {
                 val insets = WindowInsets.Builder()
                     .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, top, 0, 0))
                     .build()
+                // As on a phone, both windows have the status bar: the sheet's outer padding reads
+                // the activity's insets, and its content the dialog's.
+                activityView.dispatchApplyWindowInsets(insets)
                 ShadowDialog.getLatestDialog().window!!.decorView.dispatchApplyWindowInsets(insets)
             }
             val title = rule.onNodeWithText("Switch terminal")
